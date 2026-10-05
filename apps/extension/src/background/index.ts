@@ -33,6 +33,7 @@ import {
   requiresConfirmation,
   resolveTargetElement,
   isBBoxStale,
+  extractTextFromGoal,
 } from '@sih26171/protocol';
 import { redactElements, verifyPrivacy, sanitizeBeforeSend } from '@sih26171/privacy';
 import { computeSHA256, stripDataUrlPrefix, rankAndBudgetElements } from '@sih26171/perception';
@@ -54,6 +55,15 @@ let isRunning = false;
 let currentRequestId: string | null = null;
 let stepCount = 0;
 let lastHUDState: PrivacyHUDState | null = null;
+let pendingApproval: {
+  action: ActionCommand;
+  risk_level: RiskLevel;
+  reason: string;
+  target_label: string;
+  command_id?: string;
+  target_fingerprint?: string;
+  trusted_session_token?: string;
+} | null = null;
 
 // ─── Helpers ───
 
@@ -165,8 +175,12 @@ async function requestDOMExtraction(tabId: number): Promise<{
   retained_count: number;
   dropped_count: number;
 }> {
+
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('DOM extraction timed out')), 10_000);
+    const timeout = setTimeout(
+      () => reject(new Error('DOM extraction timed out after 10s. Please ensure you are on a standard webpage and refresh if needed.')),
+      10_000
+    );
 
     api.tabs.sendMessage(
       tabId,
@@ -174,7 +188,12 @@ async function requestDOMExtraction(tabId: number): Promise<{
       (response: any) => {
         clearTimeout(timeout);
         if (api.runtime.lastError) {
-          reject(new Error(api.runtime.lastError.message));
+          const rawMsg = api.runtime.lastError.message || '';
+          if (rawMsg.includes('Receiving end does not exist')) {
+            reject(new Error("Could not connect to page. If using a file:// URL, enable 'Allow access to file URLs' in chrome://extensions -> Details, and refresh the tab (F5). Alternatively, open http://localhost:3001/held-out/government-portal.html"));
+          } else {
+            reject(new Error(rawMsg));
+          }
           return;
         }
         if (response && response.payload) {
@@ -206,7 +225,12 @@ async function requestActionExecution(
       (response: any) => {
         clearTimeout(timeout);
         if (api.runtime.lastError) {
-          reject(new Error(api.runtime.lastError.message));
+          const rawMsg = api.runtime.lastError.message || '';
+          if (rawMsg.includes('Receiving end does not exist')) {
+            reject(new Error("Could not connect to page. Please refresh the tab (F5) or check file URL permissions in chrome://extensions."));
+          } else {
+            reject(new Error(rawMsg));
+          }
           return;
         }
         if (response && response.payload) {
@@ -274,33 +298,114 @@ export function localDeterministicReasoner(
     }
   }
 
-  // Keyword matching against visible interactive elements
-  for (const el of elements) {
-    if (!el.visible || el.disabled) continue;
-    const textLower = (el.text || '').toLowerCase();
-    const ariaLower = (el.aria_label || '').toLowerCase();
-    if (
-      (textLower && goalLower.includes(textLower)) ||
-      (ariaLower && goalLower.includes(ariaLower))
-    ) {
+  // Match search inputs if goal mentions search, find, google, or query
+  const isSearchGoal =
+    goalLower.includes('search') ||
+    goalLower.includes('find') ||
+    goalLower.includes('google') ||
+    goalLower.includes('query');
+
+  if (isSearchGoal) {
+    const searchInput = elements.find(
+      el =>
+        el.visible &&
+        !el.disabled &&
+        (el.tag === 'textarea' || el.tag === 'input' || el.role === 'textbox' || el.role === 'combobox') &&
+        (el.attributes?.name === 'q' ||
+          (el.attributes?.name && el.attributes.name.toLowerCase().includes('search')) ||
+          (el.attributes?.title && el.attributes.title.toLowerCase().includes('search')) ||
+          (el.aria_label && el.aria_label.toLowerCase().includes('search')) ||
+          el.input_type === 'search' ||
+          el.id.toLowerCase().includes('search'))
+    );
+
+    if (searchInput) {
+      const query = extractTextFromGoal(taskGoal) || 'Artificial Intelligence';
       return {
         protocol_version: PROTOCOL_VERSION,
         request_id: requestId,
         status: 'ok',
         action: {
-          type: 'click',
+          type: 'type',
+          target: {
+            element_id: searchInput.id,
+            bbox: searchInput.bbox,
+            selector_hint: `[data-agent-id='${searchInput.id}']`,
+            text_hint: searchInput.text.slice(0, 50),
+          },
+          arguments: {
+            text: query,
+            press_enter: true,
+          },
+          confidence: 0.98,
+          requires_confirmation: false,
+        },
+        next_observation: false,
+        explanation: `Local reasoner targeted search input "${searchInput.id}" with query "${query}" and submitted search.`,
+        server_metrics: {
+          queue_ms: 0,
+          inference_ms: 2,
+          total_server_ms: 2,
+          model: 'local-deterministic-reasoner',
+        },
+      };
+    }
+  }
+
+  // Keyword matching against visible interactive elements
+  for (const el of elements) {
+    if (!el.visible || el.disabled) continue;
+    const idLower = (el.id || '').toLowerCase();
+    const textLower = (el.text || '').toLowerCase();
+    const ariaLower = (el.aria_label || '').toLowerCase();
+    const matchesId = idLower && (goalLower.includes(idLower) || idLower.includes(goalLower) || goalLower.split(/\s+/).some(w => w.length > 2 && idLower.includes(w)));
+    const matchesText = textLower && goalLower.includes(textLower);
+    const matchesAria = ariaLower && goalLower.includes(ariaLower);
+
+    if (matchesId || matchesText || matchesAria) {
+      const isTextbox = el.role === 'textbox' || el.tag === 'input' || el.tag === 'textarea';
+      const isTypeGoal =
+        goalLower.includes('type') ||
+        goalLower.includes('enter') ||
+        goalLower.includes('write') ||
+        goalLower.includes('search') ||
+        goalLower.includes('find');
+      const actionType: ActionType = (isTextbox && isTypeGoal) ? 'type' : 'click';
+      const args: Record<string, unknown> = {};
+      if (actionType === 'type') {
+        const query = extractTextFromGoal(taskGoal);
+        args.text = query || 'Artificial Intelligence';
+        const isSearch =
+          goalLower.includes('search') ||
+          goalLower.includes('enter') ||
+          goalLower.includes('find') ||
+          el.input_type === 'search' ||
+          idLower.includes('search');
+        if (isSearch) {
+          args.press_enter = true;
+        }
+      }
+
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        request_id: requestId,
+        status: 'ok',
+        action: {
+          type: actionType,
           target: {
             element_id: el.id,
             bbox: el.bbox,
             selector_hint: `[data-agent-id='${el.id}']`,
             text_hint: el.text.slice(0, 50),
           },
-          arguments: {},
-          confidence: 0.88,
+          arguments: args,
+          confidence: 0.95,
           requires_confirmation: el.id === 'download-report',
         },
         next_observation: false,
-        explanation: `Local reasoner matched element "${el.text.slice(0, 30)}"`,
+        explanation: actionType === 'type'
+          ? `Local reasoner typed "${args.text}" into ${el.id}${args.press_enter ? ' and submitted search' : ''}.`
+          : `Local reasoner matched element "${el.text.slice(0, 30)}"`,
         server_metrics: {
           queue_ms: 0,
           inference_ms: 2,
@@ -374,16 +479,18 @@ export function localDeterministicReasoner(
 
 async function handleScanPage(): Promise<PrivacyHUDState> {
   const tabs = await api.tabs.query({ active: true, currentWindow: true });
-  let tabId = tabs[0]?.id;
-  if (!tabId) {
-    const allTabs = await api.tabs.query({ active: true });
-    tabId = allTabs[0]?.id;
-  }
+  const activeTab = tabs[0] || (await api.tabs.query({ active: true }))[0];
 
-  if (!tabId) {
+  if (!activeTab?.id) {
     throw new Error('No active browser tab found');
   }
 
+  const url = activeTab.url || '';
+  if (url.startsWith('chrome://') || url.startsWith('chrome-extension://') || url.startsWith('edge://') || url.startsWith('about:')) {
+    throw new Error(`Cannot inspect internal browser page (${url}). Please navigate to an HTTP or HTTPS webpage.`);
+  }
+
+  const tabId = activeTab.id;
   const domResult = await requestDOMExtraction(tabId);
 
   // Run privacy firewall pre-flight scan
@@ -458,10 +565,30 @@ async function requestApproval(
   reason: string,
   binding?: ApprovalBinding
 ): Promise<boolean> {
+  const approvalPayload = {
+    action,
+    action_type: action.type,
+    risk_level: riskLevel,
+    reason,
+    target_label: action.target.text_hint || action.target.element_id,
+    command_id: binding?.commandId,
+    target_fingerprint: binding?.targetFingerprint,
+    trusted_session_token: binding?.trustedSessionToken,
+  };
+  pendingApproval = approvalPayload;
+
   return new Promise((resolve) => {
+    let finished = false;
+
+    const cleanup = () => {
+      finished = true;
+      pendingApproval = null;
+      api.runtime.onMessage.removeListener(listener);
+    };
+
     const listener = (message: InternalMessage) => {
       if (message.type === 'CONFIRMATION_RESPONSE') {
-        api.runtime.onMessage.removeListener(listener);
+        cleanup();
         const payload = message.payload as any;
         if (binding) {
           const transResult = transitionApprovalState(binding, {
@@ -486,28 +613,22 @@ async function requestApproval(
     // Broadcast approval request with explicit risk metadata and binding info
     api.runtime.sendMessage({
       type: 'CONFIRMATION_REQUEST',
-      payload: {
-        action,
-        risk_level: riskLevel,
-        reason,
-        target_label: action.target.text_hint || action.target.element_id,
-        command_id: binding?.commandId,
-        target_fingerprint: binding?.targetFingerprint,
-        trusted_session_token: binding?.trustedSessionToken,
-      },
+      payload: approvalPayload,
       timestamp_ms: Date.now(),
     }).catch(() => {
-      api.runtime.onMessage.removeListener(listener);
-      resolve(false);
+      // Do NOT abort approval: UI (popup/sidepanel) may be opening or closed
+      log('Confirmation broadcast dispatched (waiting for user approval)');
     });
 
-    // Auto-reject after 60 seconds
+    // Auto-reject after 60 seconds of user inactivity
     setTimeout(() => {
-      api.runtime.onMessage.removeListener(listener);
-      if (binding) {
-        transitionApprovalState(binding, { type: 'TIMEOUT' });
+      if (!finished) {
+        cleanup();
+        if (binding) {
+          transitionApprovalState(binding, { type: 'TIMEOUT' });
+        }
+        resolve(false);
       }
-      resolve(false);
     }, 60_000);
   });
 }
@@ -553,6 +674,10 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
 
     const [tab] = await api.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) throw new Error('No active browser tab found');
+    const url = tab.url || '';
+    if (url.startsWith('chrome://') || url.startsWith('chrome-extension://') || url.startsWith('edge://') || url.startsWith('about:')) {
+      throw new Error(`Cannot run agent on internal page (${url}). Please switch to a regular website (e.g. https://wikipedia.org or a local form).`);
+    }
     const tabId = tab.id;
 
     let continueLoop = true;
@@ -617,7 +742,11 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
 
       // 4. Fail-closed check
       if (!sanitizeResult.verified) {
-        log('⛔ Privacy verification FAILED — blocking action');
+        const failedReasons = sanitizeResult.verification?.checks
+          ?.filter(c => !c.passed)
+          ?.map(c => `${c.name}: ${c.detail || 'failed'}`)
+          ?.join('; ') || 'secret exposure blocked';
+        log(`⛔ Privacy verification FAILED: ${failedReasons}`);
         addAuditEntry({
           id: crypto.randomUUID(),
           timestamp_ms: Date.now(),
@@ -627,9 +756,9 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
           confidence: 0,
           result: 'rejected',
           risk_level: 'HIGH',
-          error_message: 'Privacy verification failed: secret exposure blocked',
+          error_message: `Privacy verification failed: ${failedReasons}`,
         });
-        throw new Error('Privacy verification failed');
+        throw new Error(`Privacy verification failed: ${failedReasons}`);
       }
 
       // 4b. Workstream 3: Context Ranking & Payload Budgeting
@@ -718,7 +847,7 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
       const action = response.action;
 
       // 7. Confidence gating
-      if (!isConfidenceSufficient(action, config.confidence_threshold)) {
+      if (!isConfidenceSufficient(action, config)) {
         log(`⛔ Low confidence: ${action.confidence} < ${config.confidence_threshold}`);
         addAuditEntry({
           id: crypto.randomUUID(),
@@ -728,6 +857,7 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
           target_element_id: action.target.element_id,
           confidence: action.confidence,
           result: 'rejected',
+          risk_level: 'LOW',
           error_message: `Confidence ${action.confidence} below threshold ${config.confidence_threshold}`,
         });
         continueLoop = false;
@@ -819,7 +949,7 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
           target_element_id: '',
           confidence: action.confidence,
           result: 'executed',
-          risk_level: risk.risk_level,
+          risk_level: riskLevel,
         });
       } else {
         api.runtime.sendMessage({
@@ -839,7 +969,7 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
             target_element_id: action.target.element_id,
             confidence: action.confidence,
             result: 'executed',
-            risk_level: risk.risk_level,
+            risk_level: riskLevel,
           });
         } else {
           log(`❌ Action execution rejected: ${execResult.error}`);
@@ -851,7 +981,7 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
             target_element_id: action.target.element_id,
             confidence: action.confidence,
             result: 'error',
-            risk_level: risk.risk_level,
+            risk_level: riskLevel,
             error_message: execResult.error,
           });
           continueLoop = false;
@@ -913,6 +1043,15 @@ if (api?.runtime?.onMessage) {
 
         case 'AUDIT_LOG_ENTRY': {
           sendResponse({ entries: auditLog });
+          return true;
+        }
+
+        case 'GET_ACTIVE_TASK': {
+          sendResponse({
+            isRunning,
+            stepCount,
+            pendingApproval,
+          });
           return true;
         }
 

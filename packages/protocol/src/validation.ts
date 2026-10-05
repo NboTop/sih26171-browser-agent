@@ -163,9 +163,13 @@ export function validateAgentResponse(raw: unknown): ValidationResult {
 
 export function isConfidenceSufficient(
   action: ActionCommand,
-  config: Pick<ExtensionConfig, 'confidence_threshold'> = DEFAULT_CONFIG
+  config: Pick<ExtensionConfig, 'confidence_threshold'> | number = DEFAULT_CONFIG
 ): boolean {
-  return action.confidence >= config.confidence_threshold;
+  const threshold =
+    typeof config === 'number'
+      ? config
+      : (config?.confidence_threshold ?? DEFAULT_CONFIG.confidence_threshold);
+  return action.confidence >= threshold;
 }
 
 // ─── Confirmation Policy ───
@@ -246,4 +250,54 @@ export function isBBoxStale(
     Math.abs(target.w - current.w) > tolerance ||
     Math.abs(target.h - current.h) > tolerance
   );
+}
+
+// ─── Goal Text Extraction ───
+
+/**
+ * Extracts the user's intended input text or search query from a natural language goal.
+ * Handles patterns like:
+ *  - 'type "something" into search'
+ *  - 'type Artificial Intelligence into search'
+ *  - 'search for Quantum Computing on Wikipedia'
+ *  - 'search Neural Networks'
+ */
+export function extractTextFromGoal(goal: string): string {
+  if (!goal || typeof goal !== 'string') return '';
+  const trimmed = goal.trim();
+
+  // 1. Quoted string: type "hello world" into search
+  const quoted = trimmed.match(/["']([^"']+)["']/);
+  if (quoted && quoted[1].trim()) {
+    return quoted[1].trim();
+  }
+
+  // 2. type <text> into/in/on/to ...
+  const typeMatch = trimmed.match(/\b(?:type|enter|input|write)\s+(.+?)\s+(?:into|in|on|to)\b/i);
+  if (typeMatch && typeMatch[1].trim()) {
+    return typeMatch[1].trim();
+  }
+
+  // 3. search for <text> [on/in/using ...]
+  const searchForMatch = trimmed.match(/\bsearch\s+for\s+(.+?)(?:\s+(?:on|in|into|using)\b|$)/i);
+  if (searchForMatch && searchForMatch[1].trim()) {
+    return searchForMatch[1].trim();
+  }
+
+  // 4. search <text> [on/in/using ...]
+  const searchMatch = trimmed.match(/\bsearch\s+(.+?)(?:\s+(?:on|in|into|using)\b|$)/i);
+  if (searchMatch && searchMatch[1].trim()) {
+    const candidate = searchMatch[1].trim();
+    if (!['for', 'the', 'button', 'input', 'box', 'bar'].includes(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+
+  // 5. Cleaned text fallback
+  const cleaned = trimmed
+    .replace(/\b(type|enter|input|write|search for|search|into|in|the|box|field|input|bar)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return cleaned || trimmed;
 }

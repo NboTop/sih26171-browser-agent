@@ -8,7 +8,7 @@
     "apps/*"
   ],
   "scripts": {
-    "build:packages": "npm run build --workspace=@sih26171/protocol && npm run build --workspace=@sih26171/privacy && npm run build --workspace=@sih26171/perception && npm run build --workspace=@sih26171/policy && npm run build --workspace=@sih26171/evaluation",
+    "build:packages": "npm run build --workspace=@sih26171/protocol && npm run build --workspace=@sih26171/privacy && npm run build --workspace=@sih26171/vision && npm run build --workspace=@sih26171/perception && npm run build --workspace=@sih26171/policy && npm run build --workspace=@sih26171/agent && npm run build --workspace=@sih26171/evaluation",
     "build:apps": "npm run build --workspace=@sih26171/server && npm run build --workspace=@sih26171/extension",
     "build": "npm run build:packages && npm run build:apps",
     "test": "npm run test --workspaces --if-present",
@@ -16,11 +16,19 @@
     "build:extension:chrome": "npm run build:chrome --workspace=apps/extension",
     "build:extension:firefox": "npm run build:firefox --workspace=apps/extension",
     "dev:server": "npm run dev --workspace=apps/server",
-    "lint": "eslint . --ext .ts,.tsx"
+    "lint": "eslint . --ext .ts,.tsx",
+    "vision:setup": "node packages/vision/scripts/setup-model.mjs",
+    "vision:smoke": "node packages/vision/scripts/smoke-test.mjs",
+    "ocr:setup": "node packages/vision/scripts/setup-ocr-model.mjs",
+    "ocr:smoke": "node packages/vision/scripts/ocr-smoke-test.mjs",
+    "evaluate:phase5": "node packages/evaluation/dist/phase5-held-out-eval.js",
+    "evaluate:capability": "node packages/evaluation/dist/capability-evaluation.js",
+    "verify:submission": "node scripts/verify-submission.mjs"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "eslint": "^9.0.0",
+    "onnxruntime-node": "^1.20.0",
     "typescript": "^5.5.0",
     "vitest": "^2.1.9"
   }

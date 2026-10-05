@@ -90,6 +90,66 @@ const PII_PATTERNS: PatternDef[] = [
     pattern: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
     confidence: 0.70,
   },
+  // Geospatial Coordinates (ISRO Bhuvan / Bhoonidhi / Defense / GPS)
+  // 1. Explicit Lat / Long labeling: e.g. "Lat: 13.0827, Long: 80.2707"
+  {
+    category: 'location',
+    pattern: /(?:(?:Lat(?:itude)?|Coords?|Position)[:\s]+[+\-]?\d{1,3}(?:\.\d+)?°?\s*[NS]?[\s,]+(?:Long(?:itude)?|Lon)[:\s]+[+\-]?\d{1,3}(?:\.\d+)?°?\s*[EW]?)/gi,
+    confidence: 0.95,
+  },
+  // 2. DMS coordinates: e.g. 13°04'58"N, 80°16'15"E
+  {
+    category: 'location',
+    pattern: /\b\d{1,3}°\s*\d{1,2}'(?:\s*\d{1,2}(?:\.\d+)?")?\s*[NS][\s,]+\d{1,3}°\s*\d{1,2}'(?:\s*\d{1,2}(?:\.\d+)?")?\s*[EW]\b/gi,
+    confidence: 0.95,
+  },
+  // 3. Decimal degrees with cardinal direction: e.g. 13.0827° N, 80.2707° E
+  {
+    category: 'location',
+    pattern: /\b\d{1,3}\.\d{3,7}°?\s*[NS][\s,]+\d{1,3}\.\d{3,7}°?\s*[EW]\b/gi,
+    confidence: 0.92,
+  },
+  // Satellite, Mission & Telemetry Identifiers (ISRO Spacecraft / Downlink)
+  {
+    category: 'authentication_secret',
+    pattern: /\b(?:SAT-ID|MISSION-ID|ORBIT-REV|DOWNLINK-FREQ|TELEMETRY-STREAM|PAYLOAD-ID)[:\s]+[A-Za-z0-9\-_.]+\b/gi,
+    confidence: 0.90,
+  },
+  // Spacecraft Telemetry APID (Application Process Identifier)
+  {
+    category: 'authentication_secret',
+    pattern: /\bAPID[:\s]+(?:0x[0-9A-Fa-f]{3,4}|\d{3,5})\b/gi,
+    confidence: 0.92,
+  },
+  // Government / ISRO Employee Identifier
+  {
+    category: 'government_id',
+    pattern: /\b(?:ISRO|DOS|DRDO|SAC|NRSC|URSC|VSSC)-EMP-\d{4,6}\b/gi,
+    confidence: 0.95,
+  },
+  // Government PRAN (Permanent Retirement Account Number)
+  {
+    category: 'government_id',
+    pattern: /\bPRAN[:\s]+\d{12}\b/gi,
+    confidence: 0.92,
+  },
+  // Government e-Marketplace (GeM) & Tender Bids (Procurement)
+  {
+    category: 'financial',
+    pattern: /\bGEM\/\d{4}\/[A-Z]\/\d{6,8}\b/gi,
+    confidence: 0.95,
+  },
+  {
+    category: 'financial',
+    pattern: /\b(?:TENDER-ID|BID-NO|RFP-ID)[:\s]+[A-Za-z0-9\/\-_.]+\b/gi,
+    confidence: 0.90,
+  },
+  // Indian Currency in Lakhs/Crores (Tender values)
+  {
+    category: 'financial',
+    pattern: /(?:₹|Rs\.?|INR)\s*\d+(?:,\d+)*(?:\.\d+)?\s*(?:Cr(?:ore)?s?|Lakhs?|L)\b/gi,
+    confidence: 0.88,
+  },
 ];
 
 // ─── Input-type based detection ───
@@ -140,6 +200,10 @@ const LABEL_CATEGORY_MAP: [RegExp, PIICategory][] = [
   [/\bcredit\s*card\b/i, 'financial'],
   [/\bcard\s*number\b/i, 'financial'],
   [/\bcvv\b/i, 'financial'],
+  [/\b(latitude|longitude|coords|coordinates|lat|lon|long|geospatial)\b/i, 'location'],
+  [/\b(satellite|telemetry|apid|downlink|transponder|spacecraft|orbit)\b/i, 'authentication_secret'],
+  [/\b(tender|bid\s*amount|gem\s*bid|procurement)\b/i, 'financial'],
+  [/\b(isro\s*id|employee\s*id|pran)\b/i, 'government_id'],
 ];
 
 // ─── Core Detection ───

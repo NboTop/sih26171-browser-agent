@@ -37,6 +37,11 @@ const openSidepanel = document.getElementById('open-sidepanel') as HTMLAnchorEle
 
 // ─── State ───
 let isRunning = false;
+let activeConfirmationPayload: {
+  command_id?: string;
+  target_fingerprint?: string;
+  trusted_session_token?: string;
+} | null = null;
 
 // ─── Load settings ───
 async function loadSettings(): Promise<void> {
@@ -76,7 +81,7 @@ runBtn.addEventListener('click', () => {
     type: 'TASK_START',
     payload: task,
     timestamp_ms: Date.now(),
-  });
+  }).catch(() => {});
 });
 
 // ─── Stop Agent ───
@@ -105,34 +110,57 @@ saveSettingsBtn.addEventListener('click', () => {
     type: 'SETTINGS_UPDATE',
     payload: updates,
     timestamp_ms: Date.now(),
-  });
+  }).catch(() => {});
 
   saveSettingsBtn.textContent = '✓ Saved!';
   setTimeout(() => { saveSettingsBtn.textContent = 'Save Settings'; }, 1500);
 });
 
 // ─── Side Panel ───
-openSidepanel.addEventListener('click', (e) => {
+openSidepanel.addEventListener('click', async (e) => {
   e.preventDefault();
-  if (api.sidePanel) {
-    api.sidePanel.open({ windowId: undefined });
+  if (!api.sidePanel?.open) return;
+  try {
+    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id) {
+      await api.sidePanel.open({ tabId: tab.id });
+      window.close();
+      return;
+    }
+    const win = await api.windows?.getCurrent?.();
+    if (win?.id) {
+      await api.sidePanel.open({ windowId: win.id });
+      window.close();
+      return;
+    }
+  } catch (err) {
+    console.error('Failed to open side panel:', err);
   }
 });
 
 // ─── Audit Log Rendering ───
+function escapeHtml(text: string): string {
+  const d = document.createElement('div');
+  d.textContent = text;
+  return d.innerHTML;
+}
+
 function renderLogEntry(entry: AuditLogEntry): void {
   const div = document.createElement('div');
   div.className = 'log-entry';
+  div.style.display = 'grid';
+  div.style.gridTemplateColumns = 'repeat(5, 1fr)';
 
   const time = new Date(entry.timestamp_ms).toLocaleTimeString();
   const resultClass = `result-${entry.result}`;
 
   div.innerHTML = `
-    <span>${time}</span>
-    <span>${entry.action_type}</span>
-    <span>${entry.target_element_id || '–'}</span>
-    <span class="result-badge ${resultClass}">${entry.result}</span>
+    <span>${escapeHtml(time)}</span>
+    <span>${escapeHtml(entry.action_type)}</span>
+    <span>${escapeHtml(entry.target_element_id || '–')}</span>
+    <span class="result-badge ${resultClass}">${escapeHtml(entry.result)}</span>
     <span>${entry.confidence.toFixed(2)}</span>
+    ${entry.error_message ? `<div style="grid-column: 1 / -1; font-size: 11px; color: #ef4444; margin-top: 3px; word-break: break-word;">⚠️ ${escapeHtml(entry.error_message)}</div>` : ''}
   `;
 
   auditLogEl.prepend(div);
@@ -169,15 +197,21 @@ api.runtime.onMessage.addListener((message: InternalMessage) => {
     }
 
     case 'CONFIRMATION_REQUEST': {
-      const { action, explanation } = message.payload as {
-        action: ActionCommand;
-        explanation: string;
+      const p = message.payload as any;
+      activeConfirmationPayload = {
+        command_id: p.command_id,
+        target_fingerprint: p.target_fingerprint,
+        trusted_session_token: p.trusted_session_token,
       };
+      const action = p.action || {};
+      const actionType = action.type || p.action_type || 'click';
+      const risk = p.risk_level || 'HIGH';
+      const reason = p.reason || p.explanation || 'This action may modify state or download files.';
+      const target = p.target_label || action.target?.text_hint || action.target?.element_id || '–';
+
       confirmationSection.style.display = 'block';
       confirmationText.textContent =
-        `Action: ${action.type} on "${action.target.text_hint}"\n` +
-        `Confidence: ${action.confidence.toFixed(2)}\n` +
-        `${explanation}`;
+        `Action: ${actionType} on "${target}" [Risk: ${risk}]\nReason: ${reason}`;
       break;
     }
 
@@ -192,20 +226,58 @@ api.runtime.onMessage.addListener((message: InternalMessage) => {
 confirmYes.addEventListener('click', () => {
   api.runtime.sendMessage({
     type: 'CONFIRMATION_RESPONSE',
-    payload: { confirmed: true },
+    payload: {
+      confirmed: true,
+      command_id: activeConfirmationPayload?.command_id,
+      target_fingerprint: activeConfirmationPayload?.target_fingerprint,
+      trusted_session_token: activeConfirmationPayload?.trusted_session_token,
+    },
     timestamp_ms: Date.now(),
-  });
+  }).catch(() => {});
   confirmationSection.style.display = 'none';
+  activeConfirmationPayload = null;
 });
 
 confirmNo.addEventListener('click', () => {
   api.runtime.sendMessage({
     type: 'CONFIRMATION_RESPONSE',
-    payload: { confirmed: false },
+    payload: {
+      confirmed: false,
+      command_id: activeConfirmationPayload?.command_id,
+      target_fingerprint: activeConfirmationPayload?.target_fingerprint,
+      trusted_session_token: activeConfirmationPayload?.trusted_session_token,
+    },
     timestamp_ms: Date.now(),
-  });
+  }).catch(() => {});
   confirmationSection.style.display = 'none';
+  activeConfirmationPayload = null;
 });
 
 // ─── Init ───
 loadSettings();
+
+// Restore active task state / pending approval if popup re-opened
+api.runtime.sendMessage({ type: 'GET_ACTIVE_TASK', timestamp_ms: Date.now() }, (res: any) => {
+  if (api.runtime.lastError) {
+    // Background service worker may be starting or idle
+    return;
+  }
+  if (res?.pendingApproval) {
+    const p = res.pendingApproval;
+    activeConfirmationPayload = {
+      command_id: p.command_id,
+      target_fingerprint: p.target_fingerprint,
+      trusted_session_token: p.trusted_session_token,
+    };
+    confirmationSection.style.display = 'block';
+    confirmationText.textContent = `Action: ${p.action?.type || 'click'} on "${p.target_label}" [Risk: ${p.risk_level || 'HIGH'}]\nReason: ${p.reason}`;
+    statusSection.style.display = 'block';
+    statusText.textContent = '⚠️ High-risk confirmation required';
+  } else if (res?.isRunning) {
+    statusSection.style.display = 'block';
+    statusText.textContent = 'Running task…';
+    stepCounter.textContent = `${res.stepCount || 1}/5`;
+    runBtn.disabled = true;
+    stopBtn.disabled = false;
+  }
+});

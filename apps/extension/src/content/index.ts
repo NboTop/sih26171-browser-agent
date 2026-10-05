@@ -126,15 +126,18 @@ function getRole(el: Element): string | null {
 // ─── Text extraction (Privacy-safe: no raw passwords, no typed input secrets) ───
 function getVisibleText(el: Element, maxLen: number = 120): string {
   if (el instanceof HTMLInputElement) {
-    // NEVER return password values or sensitive raw input values
-    if (el.type === 'password') {
-      return '';
+    // Buttons, submits, and resets have visible text on their face (via value or aria-label)
+    if (el.type === 'button' || el.type === 'submit' || el.type === 'reset') {
+      return (el.value || el.getAttribute('aria-label') || '').slice(0, maxLen);
     }
-    // Return placeholder or aria-label, NEVER the raw user-typed input value
-    return (el.placeholder || el.getAttribute('aria-label') || '').slice(0, maxLen);
+    // Textboxes, passwords, search, email, number inputs NEVER expose raw text or values.
+    // Their placeholder/hint is stored in aria_label/attributes, keeping text: ''
+    // to strictly satisfy no_raw_input_values privacy verification.
+    return '';
   }
   if (el instanceof HTMLTextAreaElement) {
-    return (el.placeholder || el.getAttribute('aria-label') || '').slice(0, maxLen);
+    // Textarea user content is in value, not textContent. Keep text: '' to prevent leaks.
+    return '';
   }
   if (el instanceof HTMLSelectElement) {
     const sel = el.options[el.selectedIndex];
@@ -163,12 +166,19 @@ function extractDOM(maxElements: number = 200): {
       continue;
     }
     const id = getOrAssignAgentId(el);
+    const rawAria = el.getAttribute('aria-label');
+    const title = el.getAttribute('title');
+    const name = el.getAttribute('name');
+    const placeholder = (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ? el.placeholder : null;
+    const isSearchQueryInput = name === 'q' || name === 'search' || el.getAttribute('type') === 'search' || (title && title.toLowerCase().includes('search'));
+    const ariaLabel = rawAria || title || (placeholder ? placeholder.slice(0, 120) : null) || (isSearchQueryInput ? 'Search' : null);
+
     results.push({
       id,
       tag: el.tagName.toLowerCase(),
       role: getRole(el),
       text: getVisibleText(el),
-      aria_label: el.getAttribute('aria-label'),
+      aria_label: ariaLabel,
       input_type: el instanceof HTMLInputElement ? el.type : null,
       value_state: getValueState(el),
       disabled: (el as HTMLInputElement).disabled === true,
@@ -177,6 +187,9 @@ function extractDOM(maxElements: number = 200): {
       attributes: {
         autocomplete: el.getAttribute('autocomplete'),
         data_agent_id: id,
+        name: name || null,
+        title: title || null,
+        placeholder: placeholder || null,
       },
     });
   }
@@ -256,15 +269,36 @@ function findElementById(elementId: string): HTMLElement | null {
 }
 
 function executeClick(target: HTMLElement): void {
-  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  setTimeout(() => {
-    target.focus();
-    target.click();
-  }, 100);
+  try {
+    target.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'center' });
+  } catch {
+    target.scrollIntoView(true);
+  }
+  target.focus();
+  target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+  target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+  target.click();
+
+  if (target instanceof HTMLButtonElement || target instanceof HTMLInputElement) {
+    if (target.type === 'submit' || (target.id && target.id.toLowerCase().includes('submit'))) {
+      const form = target.closest('form');
+      if (form && typeof form.requestSubmit === 'function') {
+        try {
+          form.requestSubmit(target);
+        } catch {
+          try { form.submit(); } catch {}
+        }
+      }
+    }
+  }
 }
 
-function executeType(target: HTMLElement, text: string): void {
-  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+function executeType(target: HTMLElement, text: string, pressEnter: boolean = false): void {
+  try {
+    target.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'center' });
+  } catch {
+    target.scrollIntoView(true);
+  }
   target.focus();
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
     const nativeInputValueSetter =
@@ -277,6 +311,31 @@ function executeType(target: HTMLElement, text: string): void {
     nativeInputValueSetter?.call(target, text);
     target.dispatchEvent(new Event('input', { bubbles: true }));
     target.dispatchEvent(new Event('change', { bubbles: true }));
+
+    if (pressEnter) {
+      const eventInit: KeyboardEventInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+      target.dispatchEvent(new KeyboardEvent('keydown', eventInit));
+      target.dispatchEvent(new KeyboardEvent('keypress', eventInit));
+      target.dispatchEvent(new KeyboardEvent('keyup', eventInit));
+
+      const form = target.closest('form');
+      if (form) {
+        // Look for Google's btnK or primary submit buttons
+        const searchBtn = form.querySelector('input[name="btnK"], input[type="submit"], button[type="submit"]') as HTMLElement | null;
+        if (searchBtn && typeof searchBtn.click === 'function') {
+          try {
+            searchBtn.click();
+          } catch {}
+        }
+        try {
+          form.requestSubmit();
+        } catch {
+          try {
+            form.submit();
+          } catch {}
+        }
+      }
+    }
   }
 }
 
@@ -299,14 +358,25 @@ function executeKeypress(target: HTMLElement, key: string): void {
 }
 
 function executeSubmit(target: HTMLElement): void {
-  const form = target.closest('form');
-  if (form) {
-    form.requestSubmit();
-  } else if (target instanceof HTMLButtonElement && target.type === 'submit') {
-    target.click();
-  } else {
-    target.click();
+  try {
+    target.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'center' });
+  } catch {
+    target.scrollIntoView(true);
   }
+  target.focus();
+  target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+  target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+
+  const form = target.closest('form');
+  if (form && typeof form.requestSubmit === 'function') {
+    try {
+      form.requestSubmit(target instanceof HTMLButtonElement || target instanceof HTMLInputElement ? target : undefined);
+      return;
+    } catch {
+      // Fallback if requestSubmit throws
+    }
+  }
+  target.click();
 }
 
 interface ExecutionResult {
@@ -383,7 +453,8 @@ function executeAction(action: ActionCommand): ExecutionResult {
             execution_ms: performance.now() - start,
           };
         }
-        executeType(target, text);
+        const pressEnter = action.arguments?.press_enter === true;
+        executeType(target, text, pressEnter);
         break;
       }
       case 'scroll':
@@ -465,6 +536,11 @@ api.runtime.onMessage.addListener(
           payload: result,
           timestamp_ms: Date.now(),
         });
+        return true;
+      }
+
+      case 'PING': {
+        sendResponse({ ok: true, timestamp_ms: Date.now() });
         return true;
       }
 

@@ -4,9 +4,12 @@
   "private": true,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "evaluate": "tsx src/run-evaluation.ts"
+    "test": "vitest run",
+    "evaluate": "tsx src/run-evaluation.ts",
+    "evaluate:phase5": "node dist/phase5-held-out-eval.js"
   },
   "dependencies": {
     "@sih26171/protocol": "*",

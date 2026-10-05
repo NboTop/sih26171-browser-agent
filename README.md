@@ -110,22 +110,17 @@ sih26171-browser-agent/
 │   │   │   ├── sidepanel/    # Split-view Privacy HUD & Action Approval UI
 │   │   │   └── popup/        # Quick controls & configuration
 │   │   └── dist/             # Generated bundles (Chrome & Firefox)
-│   └── server/               # Fastify mock reasoning server
+│   └── server/               # Fastify mock reasoning server & local fixtures
 ├── packages/
 │   ├── protocol/             # Pure types, schemas, and coordinate bounds validation
-│   ├── privacy/              # PII detectors, string mask substitution, fail-closed sanitizer
+│   ├── privacy/              # PII detectors, Verhoeff checksum, token vault, fail-closed sanitizer
 │   ├── perception/           # DOM traversal, context ranking, payload budgeting (40 els / 32 KB)
 │   ├── policy/               # RiskLevel rules, formal ApprovalState machine, fingerprinting
-│   └── evaluation/           # Benchmark evaluation harness & 10-run repeatability statistics
-├── fixtures/                 # Seeded test fixture with synthetic sensitive credentials
-├── docs/                     # Full SIH submission documents, slide content, and evidence
-│   ├── SIH-SIX-SLIDE-CONTENT.md
-│   ├── PERMISSIONS-JUSTIFICATION.md
-│   ├── CLAIMS-AUDIT.md
-│   ├── RUBRIC-MAPPING.md
-│   ├── ADAPTATION-VALIDATION.md
-│   └── evidence/phase1/      # Live Chrome screenshots, console logs, sanitized payloads
-└── scripts/                  # Static scan, live Chrome CDP validation, and fixture server
+│   ├── vision/               # On-device ONNX WASM models (UltraFace + PaddleOCR)
+│   ├── agent/                # Browser agent orchestration and task execution
+│   └── evaluation/           # Benchmark evaluation harness & held-out test suite
+├── fixtures/                 # Seeded and held-out test fixtures with synthetic credentials
+└── scripts/                  # Static scan, live Chrome CDP validation, and verification suite
 ```
 
 ---
@@ -135,7 +130,7 @@ sih26171-browser-agent/
 | Capability / Benchmark | Measured Value | Testing Tier | Status |
 | :--- | :---: | :--- | :---: |
 | **Workspace Compilation** | Exit 0 | Build (`npm run build`) | `[automated-tested]` |
-| **Automated Tests Count** | **113 passed, 0 failed** | Vitest (`npm test`) | `[automated-tested]` |
+| **Automated Tests Count** | **254 passed, 0 failed** | Vitest (`npm test`) | `[automated-tested]` |
 | **Synthetic Fixture Benchmark** | **96.8% weighted score** | Harness (`npm run evaluate`) | `[synthetic-only]` |
 | **Local Pipeline Latency (10 runs)** | $\mu = 0.37\text{ ms} \pm 0.38\text{ ms}$ | Harness (`npm run evaluate`) | `[synthetic-only]` |
 | **Payload Budget Compliance** | **1.36 KB** (vs 32 KB limit) | Vitest payload budget suite | `[automated-tested]` |
@@ -146,9 +141,12 @@ sih26171-browser-agent/
 
 ---
 
-## 6. Honest Scope & Roadmap Accounting
+## 6. Honest Scope & Architectural Boundaries
 
-- **Synthetic Benchmark Boundary:** The 96.8% score and 100% PII recall/precision are measured strictly on the deterministic seeded synthetic fixture (`fixtures/pii-seeded-page.ts`). They do not establish arbitrary internet webpage support.
-- **Zero-Pixel MVP Boundary:** To eliminate visual data leakage risks, the MVP transmits zero screenshot pixels (`image_base64: ""` and `raw_pixels_sent: false`) and operates on structured semantic accessibility geometry.
-- **Face / Visual Redaction Roadmap:** Canvas-based pixel blurring for face and avatar regions is staged for Phase 2/3 and is currently labeled as `[planned/not implemented]`.
-- **Reasoning Model:** The included reasoner runs in local deterministic demo mode; cloud LLM/VLM connections are intentionally decoupled from the privacy firewall.
+- **Local Perception & Redaction Models (Deployed):** 
+  - **UltraFace RFB-320 ONNX WASM:** Verified locally (`packages/vision/models/version-RFB-320.onnx`, smoke test: `npm run vision:smoke`) for client-side face detection and pixel masking.
+  - **PaddleOCR PP-OCRv3 ONNX WASM:** Verified locally (`packages/vision/models/ch_PP-OCRv3_det_infer.onnx` and `en_PP-OCRv3_rec_infer.onnx`, smoke test: `npm run ocr:smoke`) for client-side text recognition and PII classification.
+  - **Zero Raw Secret Egress:** Both face and sensitive visual text regions are redacted before any observation payload is serialized or dispatched.
+- **Task-Scoped Token Vault (Phase 4):** Sensitive values (Aadhaar, PAN, phone, email) remain isolated in memory and origin-bound; the planner operates exclusively on opaque reference tokens (`token_xxx`).
+- **Reasoning Model Boundary:** The included browser agent planner operates in governed deterministic/mock mode with post-action verification and a human-in-the-loop approval gate for high-risk actions. Unconstrained general-purpose autonomous planning is decoupled from this privacy layer.
+- **Evaluation Claims:** Benchmark scores are verified via 8 reproducible stages (`npm run verify:submission` and `npm run evaluate:capability`).

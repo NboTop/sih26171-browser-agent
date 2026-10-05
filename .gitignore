@@ -21,7 +21,21 @@ coverage/
 # Browser profile and cache artifacts (NEVER commit browser profiles)
 temp-chrome-profile/
 temp-*/
+docs/evidence/vitest-results.json
 
 # OS generated files
 .DS_Store
 Thumbs.db
+
+# Vision model files (downloaded via npm run vision:setup, not committed)
+packages/vision/models/*.onnx
+
+# Documentation exclusions (only root README.md is published)
+docs/
+**/*.md
+!/README.md
+
+
+# Presentation and slides
+*.pptx
+scripts/generate_presentation.py

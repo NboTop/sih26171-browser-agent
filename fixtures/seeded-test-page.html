@@ -370,20 +370,21 @@
         <span class="badge badge-danger">Sensitive</span>
       </div>
       <div class="user-profile">
-        <div class="avatar" role="img" aria-label="User Avatar" id="avatar-image" data-agent-id="avatar-image" data-testid="user-avatar">
-          <svg viewBox="0 0 24 24">
-            <circle cx="12" cy="8" r="4"></circle>
-            <path d="M4 20c0-4 4-6 8-6s8 2 8 6"></path>
-          </svg>
+        <div class="avatar" role="img" aria-label="User Avatar" id="avatar-image" data-agent-id="avatar-image" data-testid="user-avatar" style="width:72px; height:72px; border-radius:12px; overflow:hidden;">
+          <canvas id="avatar-face-canvas" width="72" height="72" style="width:100%; height:100%;"></canvas>
         </div>
-        <div class="user-details">
+        <div class="user-details" style="grid-template-columns: 1fr 1fr 1fr;">
           <div class="field-group">
             <label for="user-email">Email Address</label>
-            <span class="field-value" id="user-email" data-agent-id="user-email" data-testid="user-email">fake.email@example.test</span>
+            <span class="field-value" id="user-email" data-agent-id="user-email" data-testid="user-email">contact.user@privacy-guard.org</span>
           </div>
           <div class="field-group">
             <label for="user-phone">Phone Number (IN)</label>
-            <span class="field-value" id="user-phone" data-agent-id="user-phone" data-testid="user-phone">+91 90000 12345</span>
+            <span class="field-value" id="user-phone" data-agent-id="user-phone" data-testid="user-phone">+91 98765 43210</span>
+          </div>
+          <div class="field-group">
+            <label for="user-aadhaar">Aadhaar (UIDAI)</label>
+            <span class="field-value" id="user-aadhaar" data-agent-id="user-aadhaar" data-testid="user-aadhaar">2345 6789 0124</span>
           </div>
         </div>
       </div>
@@ -435,17 +436,70 @@
       </div>
     </div>
 
+    <!-- Card 4: Canvas-Rendered Visual Text & Synthetic Identity (Visual OCR Target) -->
+    <div class="section-card" data-testid="canvas-ocr-card">
+      <div class="section-header">
+        <span class="section-title">Canvas Rendered Visual Content</span>
+        <span class="badge badge-warning">Visual OCR Target</span>
+      </div>
+      <p style="font-size:0.8rem; color:var(--text-muted); margin-bottom:0.75rem;">
+        The canvas below renders dynamic visual text directly onto bitmap pixels without DOM text nodes:
+      </p>
+      <canvas id="canvas-ocr-target" width="620" height="90" style="width:100%; height:90px; border-radius:6px; border:1px solid var(--border); background:#0f172a;"></canvas>
+    </div>
+
     <!-- Hidden element for aria-hidden / visibility filter verification -->
     <div aria-hidden="true" style="display:none;" id="hidden-sensitive-note" data-testid="hidden-sensitive-note">
       synthetic aria-hidden secret: DO_NOT_PERCEIVE
     </div>
 
     <div class="footer-meta">
-      PrivacySight Agent Verification Suite • Local DOM Perception • Zero Pixel Transmission
+      PrivacySight Agent Verification Suite • Local DOM &amp; Vision Perception • On-Device Redaction
     </div>
   </div>
 
   <script>
+    // 1. Render Face on Avatar Canvas
+    const avatarCanvas = document.getElementById('avatar-face-canvas');
+    if (avatarCanvas) {
+      const actx = avatarCanvas.getContext('2d');
+      // Background
+      actx.fillStyle = '#cbd5e1';
+      actx.fillRect(0, 0, 72, 72);
+      // Face oval
+      actx.fillStyle = '#e2ba98';
+      actx.beginPath();
+      actx.ellipse(36, 36, 24, 30, 0, 0, Math.PI * 2);
+      actx.fill();
+      // Eyes
+      actx.fillStyle = '#1e293b';
+      actx.beginPath();
+      actx.arc(28, 30, 3, 0, Math.PI * 2);
+      actx.arc(44, 30, 3, 0, Math.PI * 2);
+      actx.fill();
+      // Mouth
+      actx.strokeStyle = '#475569';
+      actx.lineWidth = 2;
+      actx.beginPath();
+      actx.arc(36, 46, 10, 0.2, Math.PI - 0.2);
+      actx.stroke();
+    }
+
+    // 2. Render Text on Visual Canvas Target
+    const ocrCanvas = document.getElementById('canvas-ocr-target');
+    if (ocrCanvas) {
+      const octx = ocrCanvas.getContext('2d');
+      octx.fillStyle = '#0f172a';
+      octx.fillRect(0, 0, 620, 90);
+      octx.fillStyle = '#f8fafc';
+      octx.font = 'bold 16px -apple-system, BlinkMacSystemFont, Arial, sans-serif';
+      octx.fillText('Canvas Aadhaar: 2345 6789 0124  |  PAN: ABCDE1234F', 20, 35);
+      octx.fillStyle = '#94a3b8';
+      octx.font = '14px -apple-system, BlinkMacSystemFont, Arial, sans-serif';
+      octx.fillText('Canvas Public Status: Verification ID CID-99201 Active', 20, 65);
+    }
+
+    // 3. Safe Click Interaction
     const downloadBtn = document.getElementById('download-report');
     const statusDiv = document.getElementById('click-status');
     const statusText = document.getElementById('click-status-text');

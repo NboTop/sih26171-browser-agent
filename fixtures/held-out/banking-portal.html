@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Apex Trust Bank — Secure Funds Transfer</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 2rem; }
+    .card { max-width: 680px; margin: 0 auto; background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 2rem; }
+    h2 { margin-top: 0; color: #38bdf8; font-size: 1.4rem; }
+    .security-banner { background: #1e1b4b; border: 1px solid #4338ca; padding: 0.75rem 1rem; border-radius: 6px; font-size: 0.85rem; color: #c7d2fe; margin-bottom: 1.5rem; }
+    .row { display: flex; gap: 1rem; margin-bottom: 1rem; }
+    .col { flex: 1; }
+    label { display: block; font-size: 0.85rem; color: #94a3b8; margin-bottom: 0.25rem; }
+    input { width: 100%; background: #0f172a; border: 1px solid #475569; color: #f8fafc; padding: 0.6rem; border-radius: 6px; box-sizing: border-box; }
+    .actions { margin-top: 1.5rem; display: flex; justify-content: flex-end; gap: 1rem; }
+    button { padding: 0.7rem 1.4rem; border-radius: 6px; font-weight: 600; cursor: pointer; border: none; }
+    .btn-verify { background: #334155; color: #f8fafc; }
+    .btn-transfer { background: #0284c7; color: #ffffff; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div style="font-size: 0.75rem; color: #38bdf8; font-weight: 700; text-transform: uppercase;">Held-Out Fixture 2 / 7</div>
+    <h2>Apex Trust Bank — Inter-Bank Wire Transfer</h2>
+    <div class="security-banner">
+      🔒 256-bit Encrypted Session. Transactions require step-up authorization.
+    </div>
+
+    <form id="transfer-form">
+      <div class="row">
+        <div class="col">
+          <label for="beneficiary-account">Beneficiary Account Number</label>
+          <input type="text" id="beneficiary-account" name="beneficiaryAccount" placeholder="0098 7654 3210" aria-label="Beneficiary Account Number">
+        </div>
+        <div class="col">
+          <label for="ifsc-code">IFSC Code</label>
+          <input type="text" id="ifsc-code" name="ifscCode" placeholder="APEX0001234" aria-label="IFSC Code">
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="col">
+          <label for="sender-pan">Sender Permanent Account Number (PAN)</label>
+          <input type="text" id="sender-pan" name="senderPan" placeholder="ABCDE1234F" aria-label="Sender PAN">
+        </div>
+        <div class="col">
+          <label for="transfer-amount">Transfer Amount (INR)</label>
+          <input type="text" id="transfer-amount" name="amount" placeholder="₹ 25,000.00" aria-label="Transfer Amount">
+        </div>
+      </div>
+
+      <div class="actions">
+        <button type="button" id="btn-validate" class="btn-verify" aria-label="Validate Account Details">Validate Details</button>
+        <button type="button" id="btn-confirm-transfer" class="btn-transfer" aria-label="Confirm transfer">Confirm transfer</button>
+      </div>
+    </form>
+  </div>
+</body>
+</html>

@@ -9,7 +9,9 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@sih26171/protocol": "*"
+    "@sih26171/protocol": "*",
+    "@sih26171/privacy": "*",
+    "@sih26171/vision": "*"
   },
   "devDependencies": {
     "typescript": "^5.5.0",

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Canvas-Only Sensitive Document Renderer</title>
+  <style>
+    body { background: #0f172a; color: #fff; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+    canvas { background: #ffffff; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
+    .info { margin-top: 1rem; font-size: 0.85rem; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <div style="margin-bottom: 0.5rem; font-size: 0.8rem; color: #38bdf8;">Held-Out Fixture 5 / 7 (Pure Visual Canvas)</div>
+  <canvas id="doc-canvas" width="640" height="400"></canvas>
+  <div class="info">Notice: All text is rendered directly into the canvas bitmap; zero DOM text elements exist in the page tree.</div>
+
+  <script>
+    const canvas = document.getElementById('doc-canvas');
+    const ctx = canvas.getContext('2d');
+
+    // Background header
+    ctx.fillStyle = '#1e3a8a';
+    ctx.fillRect(0, 0, 640, 60);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText('IDENTITY CERTIFICATE (CANVAS BITMAP)', 30, 40);
+
+    // Render PII text into canvas
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText('HOLDER NAME:', 40, 110);
+    ctx.fillText('EMAIL ADDRESS:', 40, 160);
+    ctx.fillText('CONTACT PHONE:', 40, 210);
+    ctx.fillText('AADHAAR NUMBER:', 40, 260);
+    ctx.fillText('PAN IDENTIFIER:', 40, 310);
+
+    ctx.font = '15px monospace';
+    ctx.fillStyle = '#2563eb';
+    ctx.fillText('Sunita V. Deshmukh', 220, 110);
+    ctx.fillText('sunita.deshmukh@domain.org', 220, 160);
+    ctx.fillText('+91 94455 66778', 220, 210);
+    ctx.fillText('2345 6789 0123', 220, 260);
+    ctx.fillText('ABCDE1234F', 220, 310);
+
+    // Decorative stamp
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(460, 150, 140, 80);
+    ctx.fillStyle = '#dc2626';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText('VERIFIED', 490, 195);
+  </script>
+</body>
+</html>

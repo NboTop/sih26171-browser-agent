@@ -200,6 +200,12 @@ cancelBtn.addEventListener('click', () => {
   activeConfirmationPayload = null;
 });
 
+function escapeHtml(text: string): string {
+  const d = document.createElement('div');
+  d.textContent = text;
+  return d.innerHTML;
+}
+
 // ─── Render Audit Log Entry (Zero Secrets) ───
 
 function renderLogEntry(entry: AuditLogEntry): void {
@@ -208,11 +214,12 @@ function renderLogEntry(entry: AuditLogEntry): void {
   const time = new Date(entry.timestamp_ms).toLocaleTimeString();
   const risk = entry.risk_level || 'LOW';
   div.innerHTML = `
-    <span>${time}</span>
-    <span>${entry.action_type}</span>
-    <span class="highlight-target">${entry.target_element_id || '–'}</span>
-    <span class="result-badge result-${entry.result}">${entry.result}</span>
-    <span class="badge-risk-${risk.toLowerCase()}">${risk}</span>
+    <span>${escapeHtml(time)}</span>
+    <span>${escapeHtml(entry.action_type)}</span>
+    <span class="highlight-target">${escapeHtml(entry.target_element_id || '–')}</span>
+    <span class="result-badge result-${escapeHtml(entry.result)}">${escapeHtml(entry.result)}</span>
+    <span class="badge-risk-${escapeHtml(risk.toLowerCase())}">${escapeHtml(risk)}</span>
+    ${entry.error_message ? `<div style="grid-column: 1 / -1; font-size: 11px; color: #ef4444; margin-top: 3px; word-break: break-word;">⚠️ ${escapeHtml(entry.error_message)}</div>` : ''}
   `;
   auditLogEl.prepend(div);
   logCountEl.textContent = String(parseInt(logCountEl.textContent || '0', 10) + 1);
@@ -249,16 +256,7 @@ api.runtime.onMessage.addListener((message: InternalMessage) => {
     }
 
     case 'CONFIRMATION_REQUEST': {
-      const payload = message.payload as {
-        action: ActionCommand;
-        risk_level?: RiskLevel;
-        reason?: string;
-        target_label?: string;
-        explanation?: string;
-        command_id?: string;
-        target_fingerprint?: string;
-        trusted_session_token?: string;
-      };
+      const payload = message.payload as any;
 
       activeConfirmationPayload = {
         command_id: payload.command_id,
@@ -267,15 +265,17 @@ api.runtime.onMessage.addListener((message: InternalMessage) => {
       };
 
       const risk = payload.risk_level || 'HIGH';
-      const reason = payload.reason || payload.explanation || 'This action may create a file.';
-      const target = payload.target_label || payload.action.target.text_hint || payload.action.target.element_id;
+      const reason = payload.reason || payload.explanation || 'This action may modify persistent state or download files.';
+      const actionType = payload.action?.type || payload.action_type || 'action';
+      const target = payload.target_label || payload.action?.target?.text_hint || payload.action?.target?.element_id || '–';
 
-      approvalActionEl.textContent = payload.action.type;
+      approvalActionEl.textContent = actionType;
       approvalTargetEl.textContent = target;
       approvalRiskEl.textContent = risk;
       approvalReasonEl.textContent = reason;
 
       approvalSection.style.display = 'block';
+      statusSection.style.display = 'block';
       statusText.textContent = '⚠️ High-risk confirmation required';
       break;
     }
@@ -286,11 +286,35 @@ api.runtime.onMessage.addListener((message: InternalMessage) => {
   }
 });
 
-// Auto-scan on panel load
+// Auto-scan on panel load and restore active task / pending approval
 setTimeout(() => {
+  api.runtime.sendMessage({ type: 'GET_ACTIVE_TASK', timestamp_ms: Date.now() }, (res: any) => {
+    if (api.runtime.lastError) return;
+    if (res?.pendingApproval) {
+      const p = res.pendingApproval;
+      activeConfirmationPayload = {
+        command_id: p.command_id,
+        target_fingerprint: p.target_fingerprint,
+        trusted_session_token: p.trusted_session_token,
+      };
+      approvalActionEl.textContent = p.action?.type || p.action_type || 'click';
+      approvalTargetEl.textContent = p.target_label || p.action?.target?.text_hint || p.action?.target?.element_id || '–';
+      approvalRiskEl.textContent = p.risk_level || 'HIGH';
+      approvalReasonEl.textContent = p.reason || 'This action may modify persistent state or download files.';
+      approvalSection.style.display = 'block';
+      statusSection.style.display = 'block';
+      statusText.textContent = '⚠️ High-risk confirmation required';
+    } else if (res?.isRunning) {
+      statusSection.style.display = 'block';
+      statusText.textContent = 'Running task…';
+      stepCounter.textContent = `${res.stepCount || 1}/5`;
+    }
+  });
+
   api.runtime.sendMessage({ type: 'SCAN_PAGE', payload: null, timestamp_ms: Date.now() }, (response: any) => {
+    if (api.runtime.lastError) return;
     if (response && response.hud) {
       updatePrivacyHUD(response.hud as PrivacyHUDState);
     }
   });
-}, 300);
+}, 200);

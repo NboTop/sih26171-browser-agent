@@ -30,6 +30,7 @@ function generateManifest(target) {
       'tabs',
       'storage',
       'sidePanel',
+      'scripting',
     ],
     host_permissions: ['<all_urls>'],
     background: {

@@ -19,3 +19,16 @@ export {
   type PayloadBudgetOptions,
   type BudgetedDOMResult,
 } from './payload-budget.js';
+export {
+  createFusedContext,
+  assertPlannerContextSecurity,
+  type PlannerActionableElement,
+  type PlannerVisualTextRegion,
+  type PlannerVisualFace,
+  type PlannerRedactionSummary,
+  type PlannerScreenshotMetadata,
+  type PerceptionRuntimeMetadata,
+  type PlannerFusedContext,
+  type FuseContextInput,
+} from './fused-context.js';
+

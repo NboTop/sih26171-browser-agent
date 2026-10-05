@@ -1,0 +1,22 @@
+{
+  "name": "@sih26171/agent",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@sih26171/protocol": "*",
+    "@sih26171/policy": "*",
+    "@sih26171/privacy": "*",
+    "@sih26171/perception": "*"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.0",
+    "vitest": "^2.1.9"
+  }
+}

@@ -240,3 +240,52 @@ describe('detectAllPII', () => {
     expect(result.has('e_003')).toBe(true);
   });
 });
+
+// ─── ISRO Domain: Geospatial & Satellite Telemetry ───
+
+describe('PII Detection: Geospatial Coordinates (ISRO Bhuvan/Bhoonidhi)', () => {
+  it('detects labeled Lat / Long coordinates', () => {
+    const matches = detectPIIInText('Target Sensor: Lat: 13.0827, Long: 80.2707', 'text');
+    expect(matches.some(m => m.category === 'location')).toBe(true);
+  });
+
+  it('detects DMS format coordinates', () => {
+    const matches = detectPIIInText('Ground Station: 13°04\'58"N, 80°16\'15"E', 'text');
+    expect(matches.some(m => m.category === 'location')).toBe(true);
+  });
+
+  it('detects decimal degrees with cardinal direction', () => {
+    const matches = detectPIIInText('Launch Pad Coords: 13.7199° N, 80.2304° E', 'text');
+    expect(matches.some(m => m.category === 'location')).toBe(true);
+  });
+
+  it('masks geospatial coordinates to [LOCATION]', () => {
+    const el = makeElement({ text: 'Ground Station Coords: 13.0827° N, 80.2707° E' });
+    const result = redactElements([el]);
+    expect(result.elements[0].text).toContain('[LOCATION]');
+    expect(result.elements[0].text).not.toContain('13.0827° N');
+  });
+});
+
+describe('PII Detection: Satellite Telemetry & Defense Identifiers', () => {
+  it('detects Satellite ID and Mission ID', () => {
+    const matches = detectPIIInText('Payload Stream: SAT-ID: EOS-06, MISSION-ID: CY-3', 'text');
+    const secretMatches = matches.filter(m => m.category === 'authentication_secret');
+    expect(secretMatches.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('detects Spacecraft Telemetry APID', () => {
+    const matches = detectPIIInText('Downlink Stream APID: 0x04F2 active', 'text');
+    expect(matches.some(m => m.category === 'authentication_secret')).toBe(true);
+  });
+
+  it('detects ISRO Employee ID and PRAN', () => {
+    const matches = detectPIIInText('Officer: ISRO-EMP-84920, PRAN: 110098765432', 'text');
+    expect(matches.some(m => m.category === 'government_id')).toBe(true);
+  });
+
+  it('detects GeM procurement bids and tender IDs', () => {
+    const matches = detectPIIInText('Procurement Ref: GEM/2026/B/8941203, TENDER-ID: ISRO-SAC-2026-0091', 'text');
+    expect(matches.some(m => m.category === 'financial')).toBe(true);
+  });
+});

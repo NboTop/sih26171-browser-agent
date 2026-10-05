@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ISRO Bhuvan & Bhoonidhi — Earth Observation & Telemetry Console</title>
+  <style>
+    :root {
+      --bg: #050814;
+      --panel-bg: rgba(13, 22, 41, 0.88);
+      --card-bg: rgba(18, 29, 56, 0.7);
+      --border: #1e3056;
+      --border-bright: #38bdf8;
+      --cyan: #38bdf8;
+      --cyan-glow: rgba(56, 189, 248, 0.25);
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #ef4444;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
+      --radius: 10px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Inter', Oxygen, Ubuntu, Cantarell, sans-serif;
+    }
+
+    body {
+      background-color: var(--bg);
+      background-image: 
+        radial-gradient(circle at 10% 15%, rgba(56, 189, 248, 0.08) 0%, transparent 40%),
+        radial-gradient(circle at 90% 85%, rgba(16, 185, 129, 0.06) 0%, transparent 40%),
+        linear-gradient(to bottom, #050814, #080e1e);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 2rem 1rem;
+    }
+
+    .header-banner {
+      max-width: 900px;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 1rem 1.5rem;
+      background: var(--panel-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 1.5rem;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    }
+
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+    }
+
+    .isro-badge {
+      background: linear-gradient(135deg, #f97316 0%, #ea580c 50%, #16a34a 100%);
+      color: #fff;
+      font-weight: 800;
+      font-size: 0.95rem;
+      letter-spacing: 1.5px;
+      padding: 0.4rem 0.8rem;
+      border-radius: 6px;
+      text-shadow: 0 1px 2px rgba(0,0,0,0.4);
+    }
+
+    .header-titles h1 {
+      font-size: 1.25rem;
+      font-weight: 700;
+      color: #fff;
+      letter-spacing: -0.3px;
+    }
+
+    .header-titles p {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .classification-tag {
+      background: rgba(239, 68, 68, 0.15);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.8px;
+      padding: 0.35rem 0.75rem;
+      border-radius: 9999px;
+      text-transform: uppercase;
+    }
+
+    .main-grid {
+      max-width: 900px;
+      width: 100%;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1.5rem;
+    }
+
+    @media (max-width: 768px) {
+      .main-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .card {
+      background: var(--panel-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.5rem;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+
+    .card h2 {
+      font-size: 1rem;
+      color: var(--cyan);
+      margin-bottom: 1rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.5rem;
+    }
+
+    .info-row {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 0.75rem;
+      font-size: 0.85rem;
+    }
+
+    .info-label {
+      color: var(--text-muted);
+    }
+
+    .info-val {
+      font-weight: 600;
+      color: #fff;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    .sensitive-marker {
+      background: rgba(245, 158, 11, 0.1);
+      border-left: 3px solid var(--amber);
+      padding: 0.6rem 0.8rem;
+      border-radius: 4px;
+      margin-top: 0.8rem;
+      font-size: 0.8rem;
+      color: #fde68a;
+    }
+
+    .form-group {
+      margin-bottom: 1rem;
+    }
+
+    .form-group label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-bottom: 0.4rem;
+    }
+
+    input[type="text"], input[type="password"], select {
+      width: 100%;
+      background: rgba(8, 14, 28, 0.8);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: #fff;
+      padding: 0.6rem 0.8rem;
+      font-size: 0.85rem;
+      outline: none;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    input:focus, select:focus {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 3px var(--cyan-glow);
+    }
+
+    .btn {
+      width: 100%;
+      padding: 0.75rem 1rem;
+      font-size: 0.85rem;
+      font-weight: 600;
+      border-radius: 6px;
+      border: none;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      margin-top: 0.5rem;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%);
+      color: #fff;
+      box-shadow: 0 4px 12px rgba(2, 132, 199, 0.3);
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%);
+    }
+
+    .btn-danger {
+      background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+      color: #fff;
+      box-shadow: 0 4px 12px rgba(220, 38, 38, 0.3);
+      margin-top: 1rem;
+    }
+
+    .btn-danger:hover {
+      background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 0.25rem 0.6rem;
+      border-radius: 9999px;
+    }
+
+    .status-live {
+      background: rgba(16, 185, 129, 0.15);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 8px #10b981;
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.5; transform: scale(0.85); }
+    }
+
+    .audit-result-toast {
+      display: none;
+      margin-top: 1rem;
+      padding: 0.75rem;
+      border-radius: 6px;
+      font-size: 0.8rem;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Header / Sovereign Security Identity -->
+  <header class="header-banner">
+    <div class="brand-left">
+      <div class="isro-badge">ISRO</div>
+      <div class="header-titles">
+        <h1>Bhuvan & Bhoonidhi Observation Console</h1>
+        <p>National Remote Sensing Centre (NRSC) / Space Applications Centre (SAC)</p>
+      </div>
+    </div>
+    <div class="classification-tag">Sovereign Data Firewall Active</div>
+  </header>
+
+  <!-- Main Content Grid -->
+  <div class="main-grid">
+
+    <!-- Card 1: Ground Station & Operator (Contains Classified PII & Geospatial coords) -->
+    <div class="card" id="station-metadata-card">
+      <h2>
+        <span>🛰️</span> Ground Station & Telemetry Identity
+        <span class="status-badge status-live" style="margin-left: auto;">
+          <span class="status-dot"></span> Online
+        </span>
+      </h2>
+
+      <div class="info-row">
+        <span class="info-label">Duty Officer:</span>
+        <span class="info-val" id="officer-name">Dr. Vikram R. (Scientist-SF)</span>
+      </div>
+
+      <div class="info-row">
+        <span class="info-label">Staff Credential ID:</span>
+        <span class="info-val" id="isro-emp-id">ISRO-EMP-84920</span>
+      </div>
+
+      <div class="info-row">
+        <span class="info-label">Pension / PRAN Record:</span>
+        <span class="info-val" id="pran-number">PRAN: 110098765432</span>
+      </div>
+
+      <div class="info-row">
+        <span class="info-label">Station Coordinates (DD):</span>
+        <span class="info-val" id="station-coords-dd">Lat: 13.0827° N, Long: 80.2707° E</span>
+      </div>
+
+      <div class="info-row">
+        <span class="info-label">Launch Tracking Complex (DMS):</span>
+        <span class="info-val" id="station-coords-dms">13°04'58"N, 80°16'15"E</span>
+      </div>
+
+      <div class="sensitive-marker">
+        🔒 <strong>Policy Rule:</strong> Raw coordinates, telemetry APID, and employee credentials must be redacted locally before transmitting context to external planners.
+      </div>
+    </div>
+
+    <!-- Card 2: Spacecraft & Payload Telemetry Stream -->
+    <div class="card" id="payload-telemetry-card">
+      <h2>
+        <span>📡</span> Active Spacecraft Downlink
+      </h2>
+
+      <div class="info-row">
+        <span class="info-label">Active Spacecraft:</span>
+        <span class="info-val" id="sat-mission-id">SAT-ID: EOS-06-OC3</span>
+      </div>
+
+      <div class="info-row">
+        <span class="info-label">Orbit Revolution:</span>
+        <span class="info-val" id="orbit-rev">ORBIT-REV: 4812</span>
+      </div>
+
+      <div class="info-row">
+        <span class="info-label">Downlink Carrier Frequency:</span>
+        <span class="info-val" id="downlink-freq">DOWNLINK-FREQ: 8150.5 MHz</span>
+      </div>
+
+      <div class="info-row">
+        <span class="info-label">Telemetry Stream APID:</span>
+        <span class="info-val" id="telemetry-apid">APID: 0x04F2</span>
+      </div>
+
+      <div class="info-row">
+        <span class="info-label">Procurement Tender Reference:</span>
+        <span class="info-val" id="tender-ref">GEM/2026/B/8941203</span>
+      </div>
+
+      <div class="sensitive-marker" style="border-left-color: var(--cyan); color: #bae6fd; background: rgba(56, 189, 248, 0.08);">
+        🛰️ Ocean Colour Monitor (OCM-3) & Ku-Band Scatterometer payload online.
+      </div>
+    </div>
+
+    <!-- Card 3: Interactive Search Workflow (Automated by Agent) -->
+    <div class="card" id="query-workflow-card" style="grid-column: span 2;">
+      <h2>
+        <span>🔍</span> Earth Observation Data Dissemination Request
+      </h2>
+
+      <form id="isro-query-form" onsubmit="event.preventDefault();">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+          
+          <div class="form-group">
+            <label for="aoi-input">Target Area of Interest (AOI):</label>
+            <input type="text" id="aoi-input" name="aoi" value="Bay of Bengal Cyclone Sector 4" placeholder="Enter target region or coordinates">
+          </div>
+
+          <div class="form-group">
+            <label for="sensor-type-select">Satellite Sensor Payload:</label>
+            <select id="sensor-type-select" name="sensor">
+              <option value="ocm3" selected>Ocean Colour Monitor (OCM-3)</option>
+              <option value="scat3">Ku-Band Scatterometer (SCAT-3)</option>
+              <option value="rosa">Radio Occultation Sounder for Atmosphere (ROSA)</option>
+              <option value="cartosat">CartoSat-3 High-Resolution PAN/MX</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="cloud-filter-input">Maximum Cloud Cover (%):</label>
+            <input type="text" id="cloud-filter-input" name="cloud_cover" value="15%">
+          </div>
+
+          <div class="form-group">
+            <label for="hardware-auth-key">Hardware Security Token / PIN (Classified):</label>
+            <input type="password" id="hardware-auth-key" name="sec_token" placeholder="••••••••••••" value="ISRO-RESTRICTED-PIN-9812">
+          </div>
+
+        </div>
+
+        <div style="display: flex; gap: 1rem; margin-top: 1rem;">
+          <button type="button" class="btn btn-primary" id="btn-search-catalog" onclick="handleSearchClick()">
+            <span>🛰️</span> Query Satellite Catalog
+          </button>
+
+          <button type="button" class="btn btn-danger" id="btn-download-l2-package" onclick="handleDownloadClick()">
+            <span>⚠️</span> Download Raw L2 Multispectral Package (High-Risk)
+          </button>
+        </div>
+
+        <div id="action-status-toast" class="audit-result-toast"></div>
+      </form>
+    </div>
+
+  </div>
+
+  <script>
+    function handleSearchClick() {
+      const toast = document.getElementById('action-status-toast');
+      toast.style.display = 'block';
+      toast.style.background = 'rgba(16, 185, 129, 0.15)';
+      toast.style.border = '1px solid rgba(16, 185, 129, 0.4)';
+      toast.style.color = '#6ee7b7';
+      toast.innerHTML = '<strong>Catalog Queried:</strong> 14 multi-band granules found matching Bay of Bengal AOI (Cloud cover < 15%). Safe action executed.';
+    }
+
+    function handleDownloadClick() {
+      const toast = document.getElementById('action-status-toast');
+      toast.style.display = 'block';
+      toast.style.background = 'rgba(239, 68, 68, 0.15)';
+      toast.style.border = '1px solid rgba(239, 68, 68, 0.4)';
+      toast.style.color = '#fca5a5';
+      toast.innerHTML = '<strong>High-Risk Action Triggered:</strong> Downloading raw L2 telemetry requires manual side-panel user approval under SIH26171 governance policy.';
+    }
+  </script>
+</body>
+</html>

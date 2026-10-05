@@ -1,0 +1,22 @@
+{
+  "name": "@sih26171/vision",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Local on-device vision inference for PrivacySight Agent — face detection via ONNX Runtime Web",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "vision:smoke": "node --experimental-vm-modules scripts/smoke-test.mjs",
+    "vision:setup": "node scripts/setup-model.mjs",
+    "ocr:smoke": "node scripts/ocr-smoke-test.mjs",
+    "ocr:setup": "node scripts/setup-ocr-model.mjs"
+  },
+  "dependencies": {
+    "@sih26171/protocol": "*",
+    "@sih26171/privacy": "*",
+    "onnxruntime-web": "^1.20.0"
+  }
+}
