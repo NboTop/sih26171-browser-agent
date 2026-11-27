@@ -242,6 +242,75 @@
       font-size: 12px;
       color: var(--text-muted);
     }
+
+    /* Guide section */
+    .guide-section {
+      margin-bottom: 20px;
+    }
+    .guide-steps {
+      background: var(--bg-card);
+      border: 1px solid var(--hairline);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 8px;
+    }
+    .guide-step {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 6px 0;
+    }
+    .guide-step:not(:last-child) {
+      border-bottom: 1px solid var(--hairline);
+      padding-bottom: 8px;
+      margin-bottom: 2px;
+    }
+    .step-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--bg-raised);
+      color: var(--text-muted);
+      font-family: var(--mono);
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .step-text {
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.4;
+    }
+    .guide-detail {
+      background: var(--bg-card);
+      border: 1px solid var(--hairline);
+      border-radius: 8px;
+      padding: 8px 12px;
+    }
+    .guide-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 0;
+    }
+    .guide-row:not(:last-child) {
+      border-bottom: 1px solid var(--hairline);
+    }
+    .guide-label {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .guide-status {
+      font-size: 10px;
+      font-family: var(--mono);
+      color: var(--positive);
+      padding: 1px 6px;
+      background: rgba(76, 195, 138, 0.1);
+      border-radius: 4px;
+    }
   </style>
 </head>
 <body>
@@ -284,6 +353,46 @@
       <div class="site-row">
         <span class="site-hostname" id="sp-hostname">-</span>
         <input type="checkbox" class="toggle toggle-sm" id="sp-site-toggle" checked>
+      </div>
+    </div>
+
+    <div class="guide-section" id="sp-guide">
+      <div class="section-title">How to use with your AI agent</div>
+      <div class="guide-steps">
+        <div class="guide-step">
+          <span class="step-num">1</span>
+          <span class="step-text">Enable PrivacySight and turn on the shield toggle above</span>
+        </div>
+        <div class="guide-step">
+          <span class="step-num">2</span>
+          <span class="step-text">Open your AI agent (Claude, Operator, Mariner, or any other)</span>
+        </div>
+        <div class="guide-step">
+          <span class="step-num">3</span>
+          <span class="step-text">Use your agent normally — PrivacySight masks your data before the agent can read it</span>
+        </div>
+      </div>
+      <div class="guide-detail">
+        <div class="guide-row">
+          <span class="guide-label">DOM readers</span>
+          <span class="guide-status">blocked</span>
+        </div>
+        <div class="guide-row">
+          <span class="guide-label">Screenshots</span>
+          <span class="guide-status">blocked</span>
+        </div>
+        <div class="guide-row">
+          <span class="guide-label">Accessibility tree</span>
+          <span class="guide-status">blocked</span>
+        </div>
+        <div class="guide-row">
+          <span class="guide-label">Clipboard</span>
+          <span class="guide-status">blocked</span>
+        </div>
+        <div class="guide-row">
+          <span class="guide-label">Input values</span>
+          <span class="guide-status">blocked</span>
+        </div>
       </div>
     </div>
 
