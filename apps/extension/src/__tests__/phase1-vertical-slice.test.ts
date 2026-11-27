@@ -14,10 +14,7 @@ import {
   resolveTargetElement,
 } from '@sih26171/protocol';
 import { sanitizeBeforeSend, redactElements, verifyPrivacy } from '@sih26171/privacy';
-import {
-  classifyActionRisk,
-  localDeterministicReasoner,
-} from '../background/index';
+import { classifyActionRisk } from '@sih26171/policy';
 
 // ─── Seeded Test Page Elements ───
 

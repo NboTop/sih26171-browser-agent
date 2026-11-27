@@ -22,9 +22,9 @@ const outDir = path.join(ROOT, 'dist', target);
 function generateManifest(target) {
   const base = {
     manifest_version: 3,
-    name: 'SIH26171 Privacy Browser Agent',
+    name: 'PrivacySight',
     version: '0.1.0',
-    description: 'Privacy-preserving visual browser agent for SIH 2026',
+    description: 'On-device PII detection and DOM masking — a privacy shield for every page',
     permissions: [
       'activeTab',
       'tabs',
@@ -72,14 +72,14 @@ function generateManifest(target) {
     // Firefox requires browser_specific_settings
     base.browser_specific_settings = {
       gecko: {
-        id: 'sih26171-agent@example.com',
+        id: 'privacysight@extension',
         strict_min_version: '109.0',
       },
     };
     // Replace sidePanel with sidebar_action
     base.sidebar_action = {
       default_panel: 'sidepanel.html',
-      default_title: 'Agent Panel',
+      default_title: 'PrivacySight',
     };
     // Remove sidePanel permission (Firefox doesn't support it)
     base.permissions = base.permissions.filter(p => p !== 'sidePanel');

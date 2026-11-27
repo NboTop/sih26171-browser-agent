@@ -1,8 +1,8 @@
 {
-  "name": "sih26171-browser-agent",
+  "name": "privacysight",
   "version": "0.1.0",
   "private": true,
-  "description": "Privacy-preserving visual browser agent – SIH 2026",
+  "description": "On-device visual perception and PII redaction for browser agents",
   "workspaces": [
     "packages/*",
     "apps/*"

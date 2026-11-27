@@ -1,556 +1,336 @@
-// ─── apps/extension/src/content/index.ts ───
-// Content script: runs in the page context.
-// Responsibilities:
-//   1. Extract DOM elements on demand (via message from background).
-//   2. Exclude aria-hidden, hidden, and invisible elements.
-//   3. Never return password values or raw typed input values.
-//   4. Preserve safe targets like #download-report.
-//   5. Execute validated actions with strict DOM re-read safety checks.
+// ─── PrivacySight Content Script ───
+// Always-on PII scanner and DOM masker. Runs on every page.
+// Detects sensitive data, reports to background, optionally masks DOM.
 
-import type {
-  DOMElement,
-  DOMContext,
-  ActionCommand,
-  BBox,
-  InternalMessage,
-  ViewportInfo,
-} from '@sih26171/protocol';
-import { ALLOWED_ACTION_TYPES } from '@sih26171/protocol';
+const api = (globalThis as any).chrome || (globalThis as any).browser;
 
-// ─── Element ID counter ───
-let elementCounter = 0;
-
-function resetElementCounter(): void {
-  elementCounter = 0;
+// ─── PII Patterns ───
+interface PIIPattern {
+  category: string;
+  pattern: RegExp;
+  confidence: number;
 }
 
-function getOrAssignAgentId(el: Element): string {
-  const existing = el.getAttribute('data-agent-id');
-  if (existing) return existing;
-  if (el.id === 'download-report') {
-    el.setAttribute('data-agent-id', 'download-report');
-    return 'download-report';
-  }
-  if (el.id) {
-    el.setAttribute('data-agent-id', el.id);
-    return el.id;
-  }
-  elementCounter++;
-  const id = `e_${String(elementCounter).padStart(3, '0')}`;
-  el.setAttribute('data-agent-id', id);
-  return id;
+const PII_PATTERNS: PIIPattern[] = [
+  { category: 'email', pattern: /\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b/g, confidence: 0.95 },
+  { category: 'phone', pattern: /(?:(?:\+91[\s\-]?)|\b)[6-9]\d{4}[\s\-]?\d{5}\b/g, confidence: 0.90 },
+  { category: 'phone', pattern: /(?:\+?\d{1,3}[\s\-]?)?\(?\d{2,4}\)?[\s\-]?\d{3,4}[\s\-]?\d{4}\b/g, confidence: 0.85 },
+  { category: 'government_id', pattern: /\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}\b/g, confidence: 0.80 },
+  { category: 'government_id', pattern: /\b[A-Z]{5}\d{4}[A-Z]\b/g, confidence: 0.90 },
+  { category: 'financial', pattern: /\b(?:\d{4}[\s\-]?){3}\d{4}\b/g, confidence: 0.85 },
+  { category: 'password', pattern: /(?:)/g, confidence: 0 }, // placeholder — passwords detected via input type
+];
+
+const SENSITIVE_INPUT_TYPES = ['password', 'email', 'tel'];
+const SENSITIVE_AUTOCOMPLETE = [
+  'name', 'given-name', 'family-name', 'email', 'tel', 'tel-national',
+  'street-address', 'address-line1', 'postal-code', 'cc-number', 'cc-name',
+  'cc-exp', 'cc-csc', 'bday', 'username', 'new-password', 'current-password',
+];
+const SENSITIVE_LABEL_PATTERNS: [RegExp, string][] = [
+  [/\bname\b/i, 'name'], [/\be[\-.]?mail\b/i, 'email'], [/\bphone\b/i, 'phone'],
+  [/\bmobile\b/i, 'phone'], [/\bpassword\b/i, 'password'], [/\baadhaar\b/i, 'government_id'],
+  [/\bpan\b/i, 'government_id'], [/\bcard\s*number\b/i, 'financial'], [/\baddress\b/i, 'address'],
+];
+
+// ─── Detection State ───
+interface PIIFinding {
+  category: string;
+  value: string;
+  maskedValue: string;
+  field: string;
+  node?: Text;
+  element?: HTMLElement;
 }
 
-// ─── Interactive element selectors ───
-const INTERACTIVE_SELECTORS = [
-  'a[href]', 'button', 'input', 'select', 'textarea',
-  '[role="button"]', '[role="link"]', '[role="menuitem"]',
-  '[role="tab"]', '[role="checkbox"]', '[role="radio"]',
-  '[role="switch"]', '[role="combobox"]', '[role="listbox"]',
-  '[role="option"]', '[role="slider"]', '[role="spinbutton"]',
-  '[role="textbox"]', '[contenteditable="true"]',
-  '[tabindex]', '[onclick]', 'label', 'summary', 'details',
-  '[data-agent-id]',
-].join(', ');
+let findings: PIIFinding[] = [];
+let settings = { enabled: true, masking: false, categories: {} as Record<string, boolean> };
+const originalTexts = new WeakMap<Text, string>();
+const maskedNodes = new Set<Text>();
 
-// ─── Visibility & Accessibility Filtering ───
-function isElementVisible(el: Element): boolean {
-  // Exclude aria-hidden elements and elements inside aria-hidden ancestors
-  if (el.getAttribute('aria-hidden') === 'true' || el.closest('[aria-hidden="true"]') !== null) {
-    return false;
-  }
-  // Exclude HTML5 hidden elements and elements inside hidden ancestors
-  if (el.getAttribute('hidden') !== null || el.closest('[hidden]') !== null) {
-    return false;
-  }
-
-  const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden') return false;
-  if (parseFloat(style.opacity) < 0.1) return false;
-
-  const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return false;
-  if (rect.bottom < 0 || rect.right < 0 ||
-      rect.top > window.innerHeight || rect.left > window.innerWidth) return false;
-  return true;
+// ─── Masking Helpers ───
+function maskEmail(v: string): string {
+  const [local, domain] = v.split('@');
+  if (!domain) return '***@***';
+  return `${local[0]}***@${domain[0]}***.${domain.split('.').pop()}`;
 }
 
-// ─── BBox ───
-function computeNormalizedBBox(el: Element): BBox {
-  const rect = el.getBoundingClientRect();
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  return {
-    x: Math.max(0, Math.min(1, rect.left / vw)),
-    y: Math.max(0, Math.min(1, rect.top / vh)),
-    w: Math.max(0, Math.min(1, rect.width / vw)),
-    h: Math.max(0, Math.min(1, rect.height / vh)),
-  };
+function maskPhone(v: string): string {
+  const digits = v.replace(/\D/g, '');
+  if (digits.length < 6) return '******';
+  return digits.slice(0, 2) + '*'.repeat(digits.length - 4) + digits.slice(-2);
 }
 
-// ─── Value state (never returns raw values) ───
-function getValueState(el: Element): DOMElement['value_state'] {
-  if (el instanceof HTMLInputElement) {
-    if (el.type === 'checkbox' || el.type === 'radio') {
-      if (el.indeterminate) return 'indeterminate';
-      return el.checked ? 'checked' : 'unchecked';
+function maskGeneric(v: string): string {
+  if (v.length <= 4) return '*'.repeat(v.length);
+  return v.slice(0, 2) + '*'.repeat(v.length - 4) + v.slice(-2);
+}
+
+function maskValue(value: string, category: string): string {
+  switch (category) {
+    case 'email': return maskEmail(value);
+    case 'phone': return maskPhone(value);
+    case 'government_id': {
+      const digits = value.replace(/\D/g, '');
+      if (digits.length === 12) return 'XXXX XXXX ' + digits.slice(-4);
+      return maskGeneric(value);
     }
-    return el.value.length > 0 ? 'filled' : 'empty';
+    case 'financial': return '**** **** **** ' + value.replace(/\D/g, '').slice(-4);
+    default: return maskGeneric(value);
   }
-  if (el instanceof HTMLTextAreaElement) return el.value.length > 0 ? 'filled' : 'empty';
-  if (el instanceof HTMLSelectElement) return el.selectedIndex >= 0 ? 'filled' : 'empty';
-  return 'empty';
 }
 
-// ─── Role ───
-function getRole(el: Element): string | null {
-  const ariaRole = el.getAttribute('role');
-  if (ariaRole) return ariaRole;
-  const tag = el.tagName.toLowerCase();
-  const map: Record<string, string> = {
-    a: 'link', button: 'button', input: 'textbox', select: 'combobox',
-    textarea: 'textbox', img: 'img', nav: 'navigation', form: 'form',
-  };
-  if (tag === 'input' && el instanceof HTMLInputElement) {
-    switch (el.type) {
-      case 'checkbox': return 'checkbox';
-      case 'radio': return 'radio';
-      case 'submit': case 'button': return 'button';
-      case 'range': return 'slider';
-      default: return 'textbox';
-    }
-  }
-  return map[tag] || null;
-}
+// ─── Text Node Scanner ───
+function scanTextNode(node: Text): PIIFinding[] {
+  const text = node.textContent || '';
+  if (text.trim().length < 3) return [];
+  const results: PIIFinding[] = [];
 
-// ─── Text extraction (Privacy-safe: no raw passwords, no typed input secrets) ───
-function getVisibleText(el: Element, maxLen: number = 120): string {
-  if (el instanceof HTMLInputElement) {
-    // Buttons, submits, and resets have visible text on their face (via value or aria-label)
-    if (el.type === 'button' || el.type === 'submit' || el.type === 'reset') {
-      return (el.value || el.getAttribute('aria-label') || '').slice(0, maxLen);
-    }
-    // Textboxes, passwords, search, email, number inputs NEVER expose raw text or values.
-    // Their placeholder/hint is stored in aria_label/attributes, keeping text: ''
-    // to strictly satisfy no_raw_input_values privacy verification.
-    return '';
-  }
-  if (el instanceof HTMLTextAreaElement) {
-    // Textarea user content is in value, not textContent. Keep text: '' to prevent leaks.
-    return '';
-  }
-  if (el instanceof HTMLSelectElement) {
-    const sel = el.options[el.selectedIndex];
-    return sel ? sel.text.slice(0, maxLen) : '';
-  }
-  return ((el as HTMLElement).innerText || el.textContent || '')
-    .replace(/\s+/g, ' ').trim().slice(0, maxLen);
-}
-
-// ─── DOM Extraction ───
-function extractDOM(maxElements: number = 200): {
-  context: DOMContext;
-  extraction_ms: number;
-  total_scanned: number;
-  retained_count: number;
-  dropped_count: number;
-} {
-  const start = performance.now();
-  const allEls = document.querySelectorAll(INTERACTIVE_SELECTORS);
-  const results: DOMElement[] = [];
-  let dropped = 0;
-
-  for (const el of allEls) {
-    if (!isElementVisible(el)) {
-      dropped++;
-      continue;
-    }
-    const id = getOrAssignAgentId(el);
-    const rawAria = el.getAttribute('aria-label');
-    const title = el.getAttribute('title');
-    const name = el.getAttribute('name');
-    const placeholder = (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ? el.placeholder : null;
-    const isSearchQueryInput = name === 'q' || name === 'search' || el.getAttribute('type') === 'search' || (title && title.toLowerCase().includes('search'));
-    const ariaLabel = rawAria || title || (placeholder ? placeholder.slice(0, 120) : null) || (isSearchQueryInput ? 'Search' : null);
-
-    results.push({
-      id,
-      tag: el.tagName.toLowerCase(),
-      role: getRole(el),
-      text: getVisibleText(el),
-      aria_label: ariaLabel,
-      input_type: el instanceof HTMLInputElement ? el.type : null,
-      value_state: getValueState(el),
-      disabled: (el as HTMLInputElement).disabled === true,
-      visible: true,
-      bbox: computeNormalizedBBox(el),
-      attributes: {
-        autocomplete: el.getAttribute('autocomplete'),
-        data_agent_id: id,
-        name: name || null,
-        title: title || null,
-        placeholder: placeholder || null,
-      },
-    });
-  }
-
-  // Ensure #download-report is preserved even if selector edge cases occur
-  const downloadReportEl = document.getElementById('download-report');
-  if (downloadReportEl && isElementVisible(downloadReportEl)) {
-    const hasDownload = results.some(
-      r => r.id === 'download-report' || r.id === downloadReportEl.getAttribute('data-agent-id')
-    );
-    if (!hasDownload) {
-      const id = getOrAssignAgentId(downloadReportEl);
+  for (const def of PII_PATTERNS) {
+    if (def.confidence === 0) continue;
+    def.pattern.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = def.pattern.exec(text)) !== null) {
+      if (!settings.categories[def.category]) continue;
       results.push({
-        id,
-        tag: downloadReportEl.tagName.toLowerCase(),
-        role: getRole(downloadReportEl),
-        text: getVisibleText(downloadReportEl),
-        aria_label: downloadReportEl.getAttribute('aria-label'),
-        input_type: null,
-        value_state: 'empty',
-        disabled: (downloadReportEl as HTMLButtonElement).disabled === true,
-        visible: true,
-        bbox: computeNormalizedBBox(downloadReportEl),
-        attributes: {
-          autocomplete: null,
-          data_agent_id: id,
-        },
+        category: def.category,
+        value: m[0],
+        maskedValue: maskValue(m[0], def.category),
+        field: 'text',
+        node,
       });
     }
   }
+  return results;
+}
 
-  results.sort((a, b) => {
-    const yDiff = a.bbox.y - b.bbox.y;
-    if (Math.abs(yDiff) > 0.02) return yDiff;
-    return a.bbox.x - b.bbox.x;
+// ─── Input Scanner ───
+function scanInputElement(el: HTMLElement): PIIFinding[] {
+  const results: PIIFinding[] = [];
+  const input = el as HTMLInputElement;
+  const type = input.type?.toLowerCase() || '';
+  const autocomplete = input.autocomplete?.toLowerCase() || el.getAttribute('autocomplete') || '';
+  const label = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').toLowerCase();
+
+  if (type === 'password' && settings.categories['password']) {
+    results.push({ category: 'password', value: '[password field]', maskedValue: '[protected]', field: 'input_type', element: el });
+  }
+  if (type === 'email' && settings.categories['email']) {
+    results.push({ category: 'email', value: '[email field]', maskedValue: '[protected]', field: 'input_type', element: el });
+  }
+  if (type === 'tel' && settings.categories['phone']) {
+    results.push({ category: 'phone', value: '[phone field]', maskedValue: '[protected]', field: 'input_type', element: el });
+  }
+
+  // Autocomplete hints
+  if (SENSITIVE_AUTOCOMPLETE.includes(autocomplete)) {
+    const cat = autocomplete.includes('cc-') ? 'financial'
+      : autocomplete.includes('password') ? 'password'
+        : autocomplete.includes('email') ? 'email'
+          : autocomplete.includes('tel') ? 'phone'
+            : autocomplete.includes('name') ? 'name'
+              : autocomplete.includes('address') || autocomplete.includes('postal') ? 'address'
+                : 'name';
+    if (settings.categories[cat]) {
+      results.push({ category: cat, value: `[${autocomplete} field]`, maskedValue: '[protected]', field: 'autocomplete', element: el });
+    }
+  }
+
+  // Label inference
+  for (const [pattern, cat] of SENSITIVE_LABEL_PATTERNS) {
+    if (pattern.test(label) && settings.categories[cat]) {
+      results.push({ category: cat, value: `[${cat} field]`, maskedValue: '[protected]', field: 'label', element: el });
+      break;
+    }
+  }
+
+  return results;
+}
+
+// ─── Full Page Scan ───
+function scanPage(): PIIFinding[] {
+  const allFindings: PIIFinding[] = [];
+
+  // Scan text nodes
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      const tag = parent.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') return NodeFilter.FILTER_REJECT;
+      if (parent.closest('[data-ps-indicator]')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    }
   });
 
-  const sliced = results.slice(0, maxElements);
+  let textNode: Text | null;
+  while ((textNode = walker.nextNode() as Text | null)) {
+    allFindings.push(...scanTextNode(textNode));
+  }
 
-  return {
-    context: { page_title: document.title, elements: sliced },
-    extraction_ms: performance.now() - start,
-    total_scanned: allEls.length,
-    retained_count: sliced.length,
-    dropped_count: dropped,
-  };
+  // Scan inputs
+  const inputs = document.querySelectorAll('input, textarea, select');
+  for (const el of inputs) {
+    allFindings.push(...scanInputElement(el as HTMLElement));
+  }
+
+  return allFindings;
 }
 
-// ─── Viewport Info ───
-function getViewportInfo(): ViewportInfo {
-  return {
-    width: window.innerWidth,
-    height: window.innerHeight,
-    device_pixel_ratio: window.devicePixelRatio,
-    scroll_x: window.scrollX,
-    scroll_y: window.scrollY,
-    url_origin: window.location.origin,
-  };
-}
-
-// ─── Action Executor ───
-
-function findElementById(elementId: string): HTMLElement | null {
-  if (!elementId) return null;
-  // Match by data-agent-id
-  let el = document.querySelector(`[data-agent-id="${elementId}"]`) as HTMLElement | null;
-  if (el) return el;
-  // Match by ID
-  el = document.getElementById(elementId);
-  if (el) return el;
-  // Match by selector
-  try {
-    return document.querySelector(elementId) as HTMLElement | null;
-  } catch {
-    return null;
+// ─── Apply / Remove Masking ───
+function applyMasking(): void {
+  for (const f of findings) {
+    if (!f.node || !f.value || f.field !== 'text') continue;
+    if (maskedNodes.has(f.node)) continue;
+    const text = f.node.textContent || '';
+    if (!originalTexts.has(f.node)) {
+      originalTexts.set(f.node, text);
+    }
+    f.node.textContent = text.replace(f.value, f.maskedValue);
+    maskedNodes.add(f.node);
+    const parent = f.node.parentElement;
+    if (parent) parent.setAttribute('data-ps-masked', 'true');
   }
 }
 
-function executeClick(target: HTMLElement): void {
-  try {
-    target.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'center' });
-  } catch {
-    target.scrollIntoView(true);
+function removeMasking(): void {
+  for (const node of maskedNodes) {
+    const original = originalTexts.get(node);
+    if (original !== undefined) {
+      node.textContent = original;
+      const parent = node.parentElement;
+      if (parent) parent.removeAttribute('data-ps-masked');
+    }
   }
-  target.focus();
-  target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-  target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-  target.click();
+  maskedNodes.clear();
+}
 
-  if (target instanceof HTMLButtonElement || target instanceof HTMLInputElement) {
-    if (target.type === 'submit' || (target.id && target.id.toLowerCase().includes('submit'))) {
-      const form = target.closest('form');
-      if (form && typeof form.requestSubmit === 'function') {
-        try {
-          form.requestSubmit(target);
-        } catch {
-          try { form.submit(); } catch {}
+// ─── Main Scan Flow ───
+function runScan(): void {
+  if (!settings.enabled) return;
+
+  // Remove existing masking before re-scanning
+  removeMasking();
+
+  findings = scanPage();
+
+  // Build counts
+  const counts: Record<string, number> = {};
+  for (const f of findings) {
+    counts[f.category] = (counts[f.category] || 0) + 1;
+  }
+  const total = findings.length;
+
+  // Apply masking if enabled
+  if (settings.masking) {
+    applyMasking();
+  }
+
+  // Build items for UI
+  const items = findings.slice(0, 100).map(f => ({
+    category: f.category,
+    masked_preview: f.maskedValue,
+    field: f.field,
+  }));
+
+  // Report to background
+  api.runtime.sendMessage({
+    type: 'SCAN_COMPLETE',
+    payload: {
+      url: window.location.href,
+      hostname: window.location.hostname,
+      counts,
+      total,
+      items,
+      masking_active: settings.masking,
+    },
+  }).catch(() => { });
+
+  console.log(`[PrivacySight] Scan complete: ${total} items detected`);
+}
+
+// ─── MutationObserver ───
+let scanTimeout: ReturnType<typeof setTimeout> | null = null;
+
+function debouncedScan(): void {
+  if (scanTimeout) clearTimeout(scanTimeout);
+  scanTimeout = setTimeout(() => runScan(), 500);
+}
+
+const observer = new MutationObserver((mutations) => {
+  let shouldRescan = false;
+  for (const m of mutations) {
+    if (m.type === 'childList' && m.addedNodes.length > 0) {
+      for (const node of m.addedNodes) {
+        if (node instanceof HTMLElement && !node.hasAttribute('data-ps-indicator')) {
+          shouldRescan = true;
+          break;
+        }
+        if (node instanceof Text) {
+          shouldRescan = true;
+          break;
         }
       }
     }
+    if (shouldRescan) break;
   }
-}
-
-function executeType(target: HTMLElement, text: string, pressEnter: boolean = false): void {
-  try {
-    target.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'center' });
-  } catch {
-    target.scrollIntoView(true);
-  }
-  target.focus();
-  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-    const nativeInputValueSetter =
-      Object.getOwnPropertyDescriptor(
-        target instanceof HTMLInputElement
-          ? HTMLInputElement.prototype
-          : HTMLTextAreaElement.prototype,
-        'value'
-      )?.set;
-    nativeInputValueSetter?.call(target, text);
-    target.dispatchEvent(new Event('input', { bubbles: true }));
-    target.dispatchEvent(new Event('change', { bubbles: true }));
-
-    if (pressEnter) {
-      const eventInit: KeyboardEventInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
-      target.dispatchEvent(new KeyboardEvent('keydown', eventInit));
-      target.dispatchEvent(new KeyboardEvent('keypress', eventInit));
-      target.dispatchEvent(new KeyboardEvent('keyup', eventInit));
-
-      const form = target.closest('form');
-      if (form) {
-        // Look for Google's btnK or primary submit buttons
-        const searchBtn = form.querySelector('input[name="btnK"], input[type="submit"], button[type="submit"]') as HTMLElement | null;
-        if (searchBtn && typeof searchBtn.click === 'function') {
-          try {
-            searchBtn.click();
-          } catch {}
-        }
-        try {
-          form.requestSubmit();
-        } catch {
-          try {
-            form.submit();
-          } catch {}
-        }
-      }
-    }
-  }
-}
-
-function executeScroll(args: Record<string, unknown>): void {
-  const dx = typeof args.delta_x === 'number' ? args.delta_x : 0;
-  const dy = typeof args.delta_y === 'number' ? args.delta_y : 0;
-  window.scrollBy({
-    left: dx * window.innerWidth,
-    top: dy * window.innerHeight,
-    behavior: 'smooth',
-  });
-}
-
-function executeKeypress(target: HTMLElement, key: string): void {
-  target.focus();
-  const eventInit: KeyboardEventInit = { key, bubbles: true, cancelable: true };
-  target.dispatchEvent(new KeyboardEvent('keydown', eventInit));
-  target.dispatchEvent(new KeyboardEvent('keypress', eventInit));
-  target.dispatchEvent(new KeyboardEvent('keyup', eventInit));
-}
-
-function executeSubmit(target: HTMLElement): void {
-  try {
-    target.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'center' });
-  } catch {
-    target.scrollIntoView(true);
-  }
-  target.focus();
-  target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-  target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-
-  const form = target.closest('form');
-  if (form && typeof form.requestSubmit === 'function') {
-    try {
-      form.requestSubmit(target instanceof HTMLButtonElement || target instanceof HTMLInputElement ? target : undefined);
-      return;
-    } catch {
-      // Fallback if requestSubmit throws
-    }
-  }
-  target.click();
-}
-
-interface ExecutionResult {
-  success: boolean;
-  error?: string;
-  execution_ms: number;
-}
-
-function executeAction(action: ActionCommand): ExecutionResult {
-  const start = performance.now();
-
-  try {
-    // Reject unknown action types
-    if (!ALLOWED_ACTION_TYPES.includes(action.type) && action.type !== 'wait' && action.type !== 'needs_user_input') {
-      return {
-        success: false,
-        error: `Unknown action type: ${action.type}`,
-        execution_ms: performance.now() - start,
-      };
-    }
-
-    // Wait, needs_user_input, and observe don't need a DOM target
-    if (action.type === 'wait' || action.type === 'needs_user_input' || action.type === 'observe') {
-      return { success: true, execution_ms: performance.now() - start };
-    }
-
-    // Resolve target element with pre-execution re-read of current DOM
-    const target = findElementById(action.target.element_id);
-    if (!target) {
-      return {
-        success: false,
-        error: `Element not found: ${action.target.element_id} — DOM may be stale`,
-        execution_ms: performance.now() - start,
-      };
-    }
-
-    // Verify element is connected to the DOM
-    if (!target.isConnected) {
-      return {
-        success: false,
-        error: `Element ${action.target.element_id} is disconnected from DOM`,
-        execution_ms: performance.now() - start,
-      };
-    }
-
-    // Verify element is still visible (including no aria-hidden)
-    if (!isElementVisible(target)) {
-      return {
-        success: false,
-        error: `Element ${action.target.element_id} is not visible or hidden`,
-        execution_ms: performance.now() - start,
-      };
-    }
-
-    // Verify element is not disabled
-    if ((target as HTMLButtonElement).disabled === true || target.getAttribute('aria-disabled') === 'true') {
-      return {
-        success: false,
-        error: `Element ${action.target.element_id} is disabled`,
-        execution_ms: performance.now() - start,
-      };
-    }
-
-    switch (action.type) {
-      case 'click':
-        executeClick(target);
-        break;
-      case 'type': {
-        const text = action.arguments?.text;
-        if (typeof text !== 'string') {
-          return {
-            success: false,
-            error: 'type action requires arguments.text as string',
-            execution_ms: performance.now() - start,
-          };
-        }
-        const pressEnter = action.arguments?.press_enter === true;
-        executeType(target, text, pressEnter);
-        break;
-      }
-      case 'scroll':
-        executeScroll(action.arguments || {});
-        break;
-      case 'keypress': {
-        const key = action.arguments?.key;
-        if (typeof key !== 'string') {
-          return {
-            success: false,
-            error: 'keypress action requires arguments.key as string',
-            execution_ms: performance.now() - start,
-          };
-        }
-        executeKeypress(target, key);
-        break;
-      }
-      case 'submit':
-        executeSubmit(target);
-        break;
-      default:
-        return {
-          success: false,
-          error: `Unsupported action type: ${action.type}`,
-          execution_ms: performance.now() - start,
-        };
-    }
-
-    return { success: true, execution_ms: performance.now() - start };
-  } catch (err) {
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : String(err),
-      execution_ms: performance.now() - start,
-    };
-  }
-}
+  if (shouldRescan) debouncedScan();
+});
 
 // ─── Message Handler ───
-const api = (globalThis as any).chrome || (globalThis as any).browser;
+api.runtime.onMessage.addListener((message: any) => {
+  switch (message.type) {
+    case 'SETTINGS_UPDATE': {
+      const p = message.payload;
+      settings.enabled = p.enabled;
+      settings.masking = p.masking;
+      settings.categories = p.categories;
 
-api.runtime.onMessage.addListener(
-  (message: InternalMessage, _sender: any, sendResponse: (resp: any) => void) => {
-    switch (message.type) {
-      case 'CAPTURE_REQUEST': {
-        const { context, extraction_ms, total_scanned, retained_count, dropped_count } = extractDOM();
-        const viewport = getViewportInfo();
-        sendResponse({
-          type: 'CAPTURE_RESULT',
-          payload: { dom_context: context, viewport, extraction_ms, total_scanned, retained_count, dropped_count },
-          timestamp_ms: Date.now(),
-        });
-        return true;
+      if (!settings.enabled) {
+        removeMasking();
+        findings = [];
+      } else {
+        runScan();
       }
-
-      case 'SCAN_PAGE': {
-        const { context, extraction_ms, total_scanned, retained_count, dropped_count } = extractDOM();
-        const viewport = getViewportInfo();
-        sendResponse({
-          type: 'SCAN_RESULT',
-          payload: {
-            dom_context: context,
-            viewport,
-            extraction_ms,
-            total_scanned,
-            retained_count,
-            dropped_count,
-          },
-          timestamp_ms: Date.now(),
-        });
-        return true;
-      }
-
-      case 'EXECUTE_ACTION': {
-        const action = message.payload as ActionCommand;
-        const result = executeAction(action);
-        sendResponse({
-          type: 'ACTION_RESULT',
-          payload: result,
-          timestamp_ms: Date.now(),
-        });
-        return true;
-      }
-
-      case 'PING': {
-        sendResponse({ ok: true, timestamp_ms: Date.now() });
-        return true;
-      }
-
-      default:
-        return false;
+      break;
+    }
+    case 'RESCAN': {
+      runScan();
+      break;
     }
   }
-);
+});
 
-// Reset element counter on navigation
-window.addEventListener('beforeunload', () => resetElementCounter());
+// ─── Init ───
+function init(): void {
+  // Load settings from background
+  api.runtime.sendMessage({ type: 'GET_SETTINGS' }, (response: any) => {
+    if (api.runtime.lastError) return;
+    if (response) {
+      settings.enabled = response.enabled ?? true;
+      settings.masking = response.masking ?? false;
+      settings.categories = response.categories ?? {};
+    }
+    // Default categories if empty
+    if (Object.keys(settings.categories).length === 0) {
+      settings.categories = {
+        email: true, phone: true, government_id: true, financial: true,
+        password: true, name: true, address: true, date_of_birth: true, location: true,
+      };
+    }
 
-console.log('[SIH26171] Content script loaded');
+    // Run initial scan
+    runScan();
+
+    // Start observing
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}
+
+console.log('[PrivacySight] Content script loaded');
