@@ -41,7 +41,7 @@ function generateManifest(target) {
       {
         matches: ['<all_urls>'],
         js: ['content.js'],
-        run_at: 'document_idle',
+        run_at: 'document_end',
       },
     ],
     action: {

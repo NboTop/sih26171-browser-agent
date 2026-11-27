@@ -1,6 +1,10 @@
 // ─── PrivacySight Content Script ───
-// Always-on PII scanner and DOM masker. Runs on every page.
-// Detects sensitive data, reports to background, optionally masks DOM.
+// Universal privacy shield. Protects against ALL AI browser agents:
+// - DOM-reading agents (OpenAI Operator, custom agents)
+// - Screenshot-based agents (Claude Computer Use, Google Mariner)
+// - Accessibility-tree agents (screen reader / a11y based agents)
+// - Clipboard-based agents
+// - Input value extractors
 
 const api = (globalThis as any).chrome || (globalThis as any).browser;
 
@@ -45,8 +49,16 @@ interface PIIFinding {
 
 let findings: PIIFinding[] = [];
 let settings = { enabled: true, masking: false, categories: {} as Record<string, boolean> };
+
+// ─── Masking State ───
 const originalTexts = new WeakMap<Text, string>();
 const maskedNodes = new Set<Text>();
+const originalInputValues = new WeakMap<HTMLInputElement, string>();
+const maskedInputs = new Set<HTMLInputElement>();
+const originalAriaLabels = new WeakMap<HTMLElement, string | null>();
+const maskedAriaElements = new Set<HTMLElement>();
+const overlayElements = new Set<HTMLElement>();
+let shieldStyleEl: HTMLStyleElement | null = null;
 
 // ─── Masking Helpers ───
 function maskEmail(v: string): string {
@@ -116,10 +128,29 @@ function scanInputElement(el: HTMLElement): PIIFinding[] {
     results.push({ category: 'password', value: '[password field]', maskedValue: '[protected]', field: 'input_type', element: el });
   }
   if (type === 'email' && settings.categories['email']) {
-    results.push({ category: 'email', value: '[email field]', maskedValue: '[protected]', field: 'input_type', element: el });
+    results.push({ category: 'email', value: input.value || '[email field]', maskedValue: input.value ? maskEmail(input.value) : '[protected]', field: 'input_type', element: el });
   }
   if (type === 'tel' && settings.categories['phone']) {
-    results.push({ category: 'phone', value: '[phone field]', maskedValue: '[protected]', field: 'input_type', element: el });
+    results.push({ category: 'phone', value: input.value || '[phone field]', maskedValue: input.value ? maskPhone(input.value) : '[protected]', field: 'input_type', element: el });
+  }
+
+  // Also scan text/search inputs for PII content
+  if ((type === 'text' || type === 'search' || type === '') && input.value) {
+    for (const def of PII_PATTERNS) {
+      if (def.confidence === 0) continue;
+      def.pattern.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = def.pattern.exec(input.value)) !== null) {
+        if (!settings.categories[def.category]) continue;
+        results.push({
+          category: def.category,
+          value: m[0],
+          maskedValue: maskValue(m[0], def.category),
+          field: 'input_value',
+          element: el,
+        });
+      }
+    }
   }
 
   // Autocomplete hints
@@ -159,6 +190,7 @@ function scanPage(): PIIFinding[] {
       const tag = parent.tagName;
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') return NodeFilter.FILTER_REJECT;
       if (parent.closest('[data-ps-indicator]')) return NodeFilter.FILTER_REJECT;
+      if (parent.closest('[data-ps-overlay]')) return NodeFilter.FILTER_REJECT;
       return NodeFilter.FILTER_ACCEPT;
     }
   });
@@ -177,8 +209,10 @@ function scanPage(): PIIFinding[] {
   return allFindings;
 }
 
-// ─── Apply / Remove Masking ───
-function applyMasking(): void {
+// ─── Layer 1: DOM Text Masking ───
+// Protects against agents that read DOM text content (OpenAI Operator, custom agents)
+
+function applyTextMasking(): void {
   for (const f of findings) {
     if (!f.node || !f.value || f.field !== 'text') continue;
     if (maskedNodes.has(f.node)) continue;
@@ -193,7 +227,7 @@ function applyMasking(): void {
   }
 }
 
-function removeMasking(): void {
+function removeTextMasking(): void {
   for (const node of maskedNodes) {
     const original = originalTexts.get(node);
     if (original !== undefined) {
@@ -205,12 +239,283 @@ function removeMasking(): void {
   maskedNodes.clear();
 }
 
+// ─── Layer 2: Input Value Masking ───
+// Protects against agents that read input.value from the DOM
+
+function applyInputMasking(): void {
+  for (const f of findings) {
+    if (!f.element) continue;
+    const input = f.element as HTMLInputElement;
+    if (maskedInputs.has(input)) continue;
+
+    // Store original value
+    if (!originalInputValues.has(input)) {
+      originalInputValues.set(input, input.value);
+    }
+
+    // For password fields: type is already password, browsers hide it.
+    // But agents can read .value — set a data attribute to signal protection
+    if (f.category === 'password') {
+      input.setAttribute('data-ps-protected', 'true');
+      // Don't change password value since it would break form submission
+      maskedInputs.add(input);
+      continue;
+    }
+
+    // For email/phone/text inputs with PII: replace visible value
+    if (f.field === 'input_value' || f.field === 'input_type') {
+      if (input.value && f.maskedValue !== '[protected]') {
+        input.value = input.value.replace(f.value, f.maskedValue);
+      }
+      input.setAttribute('data-ps-protected', 'true');
+      maskedInputs.add(input);
+    }
+  }
+}
+
+function removeInputMasking(): void {
+  for (const input of maskedInputs) {
+    const original = originalInputValues.get(input);
+    if (original !== undefined) {
+      input.value = original;
+    }
+    input.removeAttribute('data-ps-protected');
+  }
+  maskedInputs.clear();
+}
+
+// ─── Layer 3: Visual Overlay Masking ───
+// Protects against screenshot-based agents (Claude Computer Use, Google Mariner)
+// Renders CSS overlays on top of PII text so screenshots capture the mask
+
+function injectShieldStyles(): void {
+  if (shieldStyleEl) return;
+  shieldStyleEl = document.createElement('style');
+  shieldStyleEl.setAttribute('data-ps-indicator', 'true');
+  shieldStyleEl.textContent = `
+    [data-ps-masked] {
+      position: relative;
+    }
+    .ps-visual-shield {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: #1a1e28;
+      color: #a3a9b8;
+      font-family: 'Cascadia Code', 'Consolas', monospace;
+      font-size: inherit;
+      line-height: inherit;
+      display: flex;
+      align-items: center;
+      padding: 0 2px;
+      z-index: 2147483646;
+      pointer-events: none;
+      border-radius: 2px;
+      letter-spacing: 0.5px;
+    }
+    .ps-input-shield {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: inherit;
+      color: #a3a9b8;
+      font-family: inherit;
+      font-size: inherit;
+      line-height: inherit;
+      display: flex;
+      align-items: center;
+      padding: inherit;
+      z-index: 2147483646;
+      pointer-events: none;
+      border-radius: inherit;
+    }
+  `;
+  (document.head || document.documentElement).appendChild(shieldStyleEl);
+}
+
+function removeShieldStyles(): void {
+  if (shieldStyleEl) {
+    shieldStyleEl.remove();
+    shieldStyleEl = null;
+  }
+}
+
+function applyVisualOverlays(): void {
+  injectShieldStyles();
+
+  // Text node overlays
+  for (const f of findings) {
+    if (f.field === 'text' && f.node) {
+      const parent = f.node.parentElement;
+      if (!parent || parent.querySelector('.ps-visual-shield')) continue;
+
+      // Make parent positioned if it isn't already
+      const computed = window.getComputedStyle(parent);
+      if (computed.position === 'static') {
+        parent.style.position = 'relative';
+      }
+
+      const overlay = document.createElement('span');
+      overlay.className = 'ps-visual-shield';
+      overlay.setAttribute('data-ps-overlay', 'true');
+      overlay.setAttribute('aria-hidden', 'true');
+      overlay.textContent = f.maskedValue;
+      parent.appendChild(overlay);
+      overlayElements.add(overlay);
+    }
+
+    // Input field overlays
+    if (f.element && (f.field === 'input_type' || f.field === 'input_value' || f.field === 'autocomplete' || f.field === 'label')) {
+      const el = f.element;
+      if (el.parentElement?.querySelector('.ps-input-shield')) continue;
+
+      const wrapper = el.parentElement;
+      if (!wrapper) continue;
+
+      const computed = window.getComputedStyle(wrapper);
+      if (computed.position === 'static') {
+        wrapper.style.position = 'relative';
+      }
+
+      const overlay = document.createElement('span');
+      overlay.className = 'ps-input-shield';
+      overlay.setAttribute('data-ps-overlay', 'true');
+      overlay.setAttribute('aria-hidden', 'true');
+      overlay.textContent = f.maskedValue;
+      wrapper.appendChild(overlay);
+      overlayElements.add(overlay);
+    }
+  }
+}
+
+function removeVisualOverlays(): void {
+  for (const overlay of overlayElements) {
+    overlay.remove();
+  }
+  overlayElements.clear();
+  removeShieldStyles();
+}
+
+// ─── Layer 4: Accessibility Tree Masking ───
+// Protects against agents that read the accessibility tree (aria-label, title, alt)
+
+function applyA11yMasking(): void {
+  for (const f of findings) {
+    if (!f.node) continue;
+    const parent = f.node.parentElement;
+    if (!parent || maskedAriaElements.has(parent)) continue;
+
+    // Store original aria-label
+    if (!originalAriaLabels.has(parent)) {
+      originalAriaLabels.set(parent, parent.getAttribute('aria-label'));
+    }
+
+    // Override aria-label with masked value so a11y tree shows masked data
+    parent.setAttribute('aria-label', f.maskedValue);
+    maskedAriaElements.add(parent);
+
+    // Also mask title attribute if it contains PII
+    const title = parent.getAttribute('title');
+    if (title) {
+      for (const def of PII_PATTERNS) {
+        if (def.confidence === 0) continue;
+        def.pattern.lastIndex = 0;
+        if (def.pattern.test(title)) {
+          parent.setAttribute('data-ps-original-title', title);
+          parent.setAttribute('title', maskValue(title, def.category));
+          break;
+        }
+      }
+    }
+  }
+}
+
+function removeA11yMasking(): void {
+  for (const el of maskedAriaElements) {
+    const original = originalAriaLabels.get(el);
+    if (original === null) {
+      el.removeAttribute('aria-label');
+    } else if (original !== undefined) {
+      el.setAttribute('aria-label', original);
+    }
+
+    // Restore title
+    const originalTitle = el.getAttribute('data-ps-original-title');
+    if (originalTitle) {
+      el.setAttribute('title', originalTitle);
+      el.removeAttribute('data-ps-original-title');
+    }
+  }
+  maskedAriaElements.clear();
+}
+
+// ─── Layer 5: Clipboard Protection ───
+// Intercepts copy events to mask PII in clipboard data
+
+function clipboardHandler(e: ClipboardEvent): void {
+  if (!settings.enabled || !settings.masking) return;
+
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return;
+
+  const selectedText = selection.toString();
+  let maskedText = selectedText;
+
+  for (const def of PII_PATTERNS) {
+    if (def.confidence === 0) continue;
+    if (!settings.categories[def.category]) continue;
+    def.pattern.lastIndex = 0;
+    maskedText = maskedText.replace(def.pattern, (match) => maskValue(match, def.category));
+  }
+
+  if (maskedText !== selectedText) {
+    e.preventDefault();
+    e.clipboardData?.setData('text/plain', maskedText);
+  }
+}
+
+// ─── Layer 6: Input Event Interception ───
+// Monitors input fields for newly typed PII and flags them in real-time
+
+function inputHandler(e: Event): void {
+  if (!settings.enabled) return;
+  const target = e.target as HTMLInputElement;
+  if (!target || !target.value) return;
+
+  // Re-scan this specific input
+  const inputFindings = scanInputElement(target);
+  if (inputFindings.length > 0) {
+    // Update badge count
+    debouncedScan();
+  }
+}
+
+// ─── Combined Apply / Remove ───
+
+function applyAllMasking(): void {
+  applyTextMasking();
+  applyInputMasking();
+  applyVisualOverlays();
+  applyA11yMasking();
+}
+
+function removeAllMasking(): void {
+  removeVisualOverlays();
+  removeA11yMasking();
+  removeInputMasking();
+  removeTextMasking();
+}
+
 // ─── Main Scan Flow ───
 function runScan(): void {
   if (!settings.enabled) return;
 
   // Remove existing masking before re-scanning
-  removeMasking();
+  removeAllMasking();
 
   findings = scanPage();
 
@@ -221,9 +526,9 @@ function runScan(): void {
   }
   const total = findings.length;
 
-  // Apply masking if enabled
+  // Apply all masking layers if enabled
   if (settings.masking) {
-    applyMasking();
+    applyAllMasking();
   }
 
   // Build items for UI
@@ -246,7 +551,7 @@ function runScan(): void {
     },
   }).catch(() => { });
 
-  console.log(`[PrivacySight] Scan complete: ${total} items detected`);
+  console.log(`[PrivacySight] Scan complete: ${total} items detected across ${Object.keys(counts).length} categories`);
 }
 
 // ─── MutationObserver ───
@@ -254,7 +559,7 @@ let scanTimeout: ReturnType<typeof setTimeout> | null = null;
 
 function debouncedScan(): void {
   if (scanTimeout) clearTimeout(scanTimeout);
-  scanTimeout = setTimeout(() => runScan(), 500);
+  scanTimeout = setTimeout(() => runScan(), 300);
 }
 
 const observer = new MutationObserver((mutations) => {
@@ -262,7 +567,7 @@ const observer = new MutationObserver((mutations) => {
   for (const m of mutations) {
     if (m.type === 'childList' && m.addedNodes.length > 0) {
       for (const node of m.addedNodes) {
-        if (node instanceof HTMLElement && !node.hasAttribute('data-ps-indicator')) {
+        if (node instanceof HTMLElement && !node.hasAttribute('data-ps-indicator') && !node.hasAttribute('data-ps-overlay')) {
           shouldRescan = true;
           break;
         }
@@ -271,6 +576,10 @@ const observer = new MutationObserver((mutations) => {
           break;
         }
       }
+    }
+    // Also watch for attribute changes on inputs (value changes by other scripts)
+    if (m.type === 'attributes' && m.target instanceof HTMLInputElement) {
+      shouldRescan = true;
     }
     if (shouldRescan) break;
   }
@@ -287,7 +596,7 @@ api.runtime.onMessage.addListener((message: any) => {
       settings.categories = p.categories;
 
       if (!settings.enabled) {
-        removeMasking();
+        removeAllMasking();
         findings = [];
       } else {
         runScan();
@@ -322,8 +631,21 @@ function init(): void {
     // Run initial scan
     runScan();
 
-    // Start observing
-    observer.observe(document.body, { childList: true, subtree: true });
+    // Start observing — watch attributes too for input value changes by other scripts
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['value'],
+    });
+
+    // Clipboard protection
+    document.addEventListener('copy', clipboardHandler, true);
+    document.addEventListener('cut', clipboardHandler, true);
+
+    // Input monitoring
+    document.addEventListener('input', inputHandler, true);
+    document.addEventListener('change', inputHandler, true);
   });
 }
 
@@ -333,4 +655,4 @@ if (document.readyState === 'loading') {
   init();
 }
 
-console.log('[PrivacySight] Content script loaded');
+console.log('[PrivacySight] Content script loaded — 6-layer protection active');
