@@ -8,7 +8,7 @@ import {
   dispatchReasoning,
 } from '../background/index.js';
 import type { DOMElement, AgentRequest } from '@sih26171/protocol';
-import { DEFAULT_CONFIG, PROTOCOL_VERSION } from '@sih26171/protocol';
+import { DEFAULT_CONFIG, PROTOCOL_VERSION, extractTextFromGoal } from '@sih26171/protocol';
 
 describe('Built-in Agent Website Navigation & Reasoner', () => {
   it('detects internal browser URLs', () => {
@@ -175,5 +175,33 @@ describe('Built-in Agent Website Navigation & Reasoner', () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('extracts clean search query from compound "open amazon.com and find me h&m tshirts"', () => {
+    expect(extractTextFromGoal('open amazon.com and find me h&m tshirts')).toBe('h&m tshirts');
+    expect(extractTextFromGoal('open youtube.com and search for lofi beats')).toBe('lofi beats');
+    expect(extractTextFromGoal('find me wireless mouse in black')).toBe('wireless mouse in black');
+
+    const amazonElements: DOMElement[] = [
+      {
+        id: 'twotabsearchtextbox',
+        tag: 'input',
+        role: 'textbox',
+        text: '',
+        aria_label: 'Search Amazon',
+        input_type: 'text',
+        value_state: 'empty',
+        disabled: false,
+        visible: true,
+        bbox: { x: 0.25, y: 0.02, w: 0.4, h: 0.04 },
+        attributes: { autocomplete: null, data_agent_id: 'twotabsearchtextbox', name: 'field-keywords' },
+      },
+    ];
+
+    const resp = localDeterministicReasoner('open amazon.com and find me h&m tshirts', amazonElements, 'req-amazon');
+    expect(resp.action.type).toBe('type');
+    expect(resp.action.target.element_id).toBe('twotabsearchtextbox');
+    expect(resp.action.arguments.text).toBe('h&m tshirts');
+    expect(resp.action.arguments.press_enter).toBe(true);
   });
 });

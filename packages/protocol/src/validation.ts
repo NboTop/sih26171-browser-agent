@@ -264,7 +264,13 @@ export function isBBoxStale(
  */
 export function extractTextFromGoal(goal: string): string {
   if (!goal || typeof goal !== 'string') return '';
-  const trimmed = goal.trim();
+  let trimmed = goal.trim();
+
+  // Strip leading navigation clause (e.g. "open amazon.com and find me h&m tshirts" -> "find me h&m tshirts")
+  trimmed = trimmed.replace(
+    /^(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|launch|load)\s+\S+(?:\s+(?:and|then)\s+|,\s*)/i,
+    ''
+  ).trim() || trimmed;
 
   // 1. Quoted string: type "hello world" into search
   const quoted = trimmed.match(/["']([^"']+)["']/);
@@ -272,30 +278,29 @@ export function extractTextFromGoal(goal: string): string {
     return quoted[1].trim();
   }
 
-  // 2. type <text> into/in/on/to ...
+  // 2. type/enter/write <text> into/in/on/to ...
   const typeMatch = trimmed.match(/\b(?:type|enter|input|write)\s+(.+?)\s+(?:into|in|on|to)\b/i);
   if (typeMatch && typeMatch[1].trim()) {
     return typeMatch[1].trim();
   }
 
-  // 3. search for <text> [on/in/using ...]
-  const searchForMatch = trimmed.match(/\bsearch\s+for\s+(.+?)(?:\s+(?:on|in|into|using)\b|$)/i);
-  if (searchForMatch && searchForMatch[1].trim()) {
-    return searchForMatch[1].trim();
-  }
-
-  // 4. search <text> [on/in/using ...]
-  const searchMatch = trimmed.match(/\bsearch\s+(.+?)(?:\s+(?:on|in|into|using)\b|$)/i);
-  if (searchMatch && searchMatch[1].trim()) {
-    const candidate = searchMatch[1].trim();
-    if (!['for', 'the', 'button', 'input', 'box', 'bar'].includes(candidate.toLowerCase())) {
+  // 3. search/find/look up phrases:
+  //    "search for Quantum Computing on Wikipedia"
+  //    "find me h&m tshirts"
+  //    "look for wireless mouse in black"
+  const searchVerbMatch = trimmed.match(
+    /\b(?:search(?:\s+for)?|find(?:\s+me)?(?:\s+for)?|look\s+(?:for|up)|query(?:\s+for)?)\s+(.+?)(?:\s+(?:on|in|into|using)\s+(?:the\s+)?(?:[a-z0-9.-]+\.[a-z]{2,}|wikipedia|google|youtube|amazon|flipkart|bing|duckduckgo|search(?:\s+bar|\s+box)?|site|page)\b|$)/i
+  );
+  if (searchVerbMatch && searchVerbMatch[1].trim()) {
+    const candidate = searchVerbMatch[1].trim();
+    if (!['for', 'me', 'the', 'button', 'input', 'box', 'bar'].includes(candidate.toLowerCase())) {
       return candidate;
     }
   }
 
-  // 5. Cleaned text fallback
+  // 4. Cleaned text fallback
   const cleaned = trimmed
-    .replace(/\b(type|enter|input|write|search for|search|into|in|the|box|field|input|bar)\b/gi, ' ')
+    .replace(/\b(please|type|enter|input|write|search for|search|find me|find|look for|look up|into|in|the|box|field|bar)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 

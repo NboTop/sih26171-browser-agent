@@ -278,7 +278,12 @@ export function localDeterministicReasoner(
   elements: DOMElement[],
   requestId: string
 ): AgentResponse {
-  const goalLower = taskGoal.toLowerCase();
+  // Strip any leading navigation instruction (already executed before loop)
+  const effectiveGoal = taskGoal
+    .trim()
+    .replace(/^(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|launch|load)\s+\S+(?:\s+(?:and|then)\s+|,\s*)/i, '')
+    .trim() || taskGoal.trim();
+  const goalLower = effectiveGoal.toLowerCase();
 
   if (
     goalLower.includes('download') ||
@@ -325,6 +330,8 @@ export function localDeterministicReasoner(
   const isSearchGoal =
     goalLower.includes('search') ||
     goalLower.includes('find') ||
+    goalLower.includes('look for') ||
+    goalLower.includes('look up') ||
     goalLower.includes('google') ||
     goalLower.includes('query');
 
@@ -343,7 +350,7 @@ export function localDeterministicReasoner(
     );
 
     if (searchInput) {
-      const query = extractTextFromGoal(taskGoal) || 'Artificial Intelligence';
+      const query = extractTextFromGoal(effectiveGoal) || 'Artificial Intelligence';
       return {
         protocol_version: PROTOCOL_VERSION,
         request_id: requestId,
@@ -406,7 +413,7 @@ export function localDeterministicReasoner(
 
   // Scored keyword matching across visible interactive elements (text, aria_label, placeholder, name, id)
   const isTypeGoal = /\b(?:type|enter|write|fill|put|set|input|search|find)\b/i.test(goalLower);
-  const fillReq = isTypeGoal ? extractFillRequest(taskGoal) : null;
+  const fillReq = isTypeGoal ? extractFillRequest(effectiveGoal) : null;
   const matchQuery = fillReq?.fieldHint || goalLower;
   const compactGoal = matchQuery.replace(/\s+/g, '');
   const goalWords = matchQuery
@@ -468,7 +475,7 @@ export function localDeterministicReasoner(
     const actionType: ActionType = (isTextbox && isTypeGoal) ? 'type' : 'click';
     const args: Record<string, unknown> = {};
     if (actionType === 'type') {
-      args.text = fillReq?.value || extractTextFromGoal(taskGoal) || 'Artificial Intelligence';
+      args.text = fillReq?.value || extractTextFromGoal(effectiveGoal) || 'Artificial Intelligence';
       const isSearch =
         goalLower.includes('search') ||
         goalLower.includes('find') ||
