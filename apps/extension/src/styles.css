@@ -324,7 +324,7 @@ details[open] summary::before {
 .settings-grid {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 8px 12px;
+  gap: 10px 12px;
   align-items: center;
   padding: 12px 0;
 }
@@ -334,7 +334,26 @@ details[open] summary::before {
   color: var(--text-secondary);
 }
 
-input[type="checkbox"] {
+.range-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.range-row input[type="range"] {
+  flex: 1;
+}
+
+.range-row span {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-feature-settings: "tnum";
+  color: var(--text-secondary);
+  min-width: 32px;
+  text-align: right;
+}
+
+input[type="checkbox"]:not(.toggle) {
   width: 16px;
   height: 16px;
   accent-color: var(--accent);
@@ -878,55 +897,93 @@ input[type="range"] {
 }
 
 /* ─── Toggle Switch (Shield) ─── */
-.toggle {
+input[type="checkbox"].toggle {
   position: relative;
-  width: 36px;
-  height: 20px;
+  display: inline-block;
+  width: 40px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  -webkit-appearance: none;
   appearance: none;
-  background: var(--bg-raised);
-  border-radius: 10px;
-  border: 1px solid var(--hairline);
+  background: #1e2432;
+  border-radius: 999px;
+  border: 1px solid rgba(238, 240, 245, 0.14);
   cursor: pointer;
-  transition: background 150ms var(--ease);
+  vertical-align: middle;
+  transition: background 160ms var(--ease), border-color 160ms var(--ease);
   flex-shrink: 0;
 }
 
-.toggle::after {
+input[type="checkbox"].toggle:hover {
+  border-color: rgba(238, 240, 245, 0.28);
+}
+
+input[type="checkbox"].toggle:focus-visible {
+  outline: 2px solid rgba(59, 130, 246, 0.5);
+  outline-offset: 2px;
+}
+
+input[type="checkbox"].toggle::after {
   content: '';
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
-  background: var(--text-muted);
-  transition: transform 150ms var(--ease), background 150ms var(--ease);
+  background: #a3a9b8;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  transition: transform 160ms var(--ease), background 160ms var(--ease);
 }
 
-.toggle:checked {
+input[type="checkbox"].toggle:checked {
   background: var(--accent);
   border-color: var(--accent);
 }
 
-.toggle:checked::after {
-  transform: translateX(16px);
+input[type="checkbox"].toggle:checked::after {
+  transform: translateX(18px);
   background: #ffffff;
 }
 
-.toggle-sm {
-  width: 28px;
-  height: 16px;
+input[type="checkbox"].toggle.toggle-sm {
+  width: 32px;
+  height: 18px;
 }
 
-.toggle-sm::after {
-  width: 10px;
-  height: 10px;
+input[type="checkbox"].toggle.toggle-sm::after {
+  width: 12px;
+  height: 12px;
   top: 2px;
   left: 2px;
 }
 
-.toggle-sm:checked::after {
-  transform: translateX(12px);
+input[type="checkbox"].toggle.toggle-sm:checked::after {
+  transform: translateX(14px);
+}
+
+.toggle-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.state-pill {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  border: 1px solid var(--hairline);
+}
+
+.state-pill.on {
+  color: var(--positive);
+  background: rgba(76, 195, 138, 0.12);
+  border-color: rgba(76, 195, 138, 0.25);
 }
 
 /* ─── Privacy Shield Views ─── */

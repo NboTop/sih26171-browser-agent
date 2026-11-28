@@ -443,6 +443,164 @@ export function localDeterministicReasoner(
   };
 }
 
+// ─── Navigation & URL Resolution Helpers ───
+
+const KNOWN_SITES: Record<string, string> = {
+  google: 'https://www.google.com',
+  youtube: 'https://www.youtube.com',
+  wikipedia: 'https://www.wikipedia.org',
+  wiki: 'https://www.wikipedia.org',
+  github: 'https://github.com',
+  reddit: 'https://www.reddit.com',
+  linkedin: 'https://www.linkedin.com',
+  amazon: 'https://www.amazon.com',
+  gmail: 'https://mail.google.com',
+  chatgpt: 'https://chatgpt.com',
+  claude: 'https://claude.ai',
+  duckduckgo: 'https://duckduckgo.com',
+  bing: 'https://www.bing.com',
+  stackoverflow: 'https://stackoverflow.com',
+};
+
+export function isInternalBrowserUrl(url: string): boolean {
+  if (!url) return true;
+  return (
+    url.startsWith('chrome://') ||
+    url.startsWith('chrome-extension://') ||
+    url.startsWith('moz-extension://') ||
+    url.startsWith('edge://') ||
+    url.startsWith('about:')
+  );
+}
+
+function isSafeHttpUrl(candidate: string): string | null {
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export interface NavigationPlan {
+  url: string;
+  navOnly: boolean;
+}
+
+export function resolveNavigationTarget(goal: string, onInternalPage: boolean): NavigationPlan | null {
+  const trimmed = goal.trim();
+  if (!trimmed) return null;
+  if (/\b(?:javascript|data|vbscript|file):/i.test(trimmed)) return null;
+
+  const hasFollowUpAction =
+    /\b(and\s+(?:click|type|enter|search|find|download|scroll|submit|fill|press|select|open)|then\s+|download\b|click\b|submit\b)\b/i.test(trimmed) ||
+    /\b(?:search|find|look\s+up|query)\s+(?:for\s+)?["']?[^"']+/i.test(trimmed);
+
+  // 1. Explicit http(s):// URL anywhere in goal
+  const explicitUrlMatch = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
+  if (explicitUrlMatch) {
+    const safe = isSafeHttpUrl(explicitUrlMatch[0]);
+    if (safe) {
+      const pureNav = /^(?:open|go\s+to|visit|navigate\s+to|launch|load)\s+https?:\/\/[^\s]+$/i.test(trimmed);
+      return { url: safe, navOnly: pureNav || !hasFollowUpAction };
+    }
+  }
+
+  // 2. Domain name (e.g., youtube.com, docs.python.org, example.co.in/path)
+  const navVerbPrefix = /\b(?:open|go\s+to|visit|navigate\s+to|launch|load)\b/i.test(trimmed);
+  const domainMatch = trimmed.match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|dev|gov|edu|in|co|uk|app|xyz|me|info)(?:\/[^\s"'<>]*)?)\b/i);
+  if (domainMatch && (navVerbPrefix || onInternalPage)) {
+    const safe = isSafeHttpUrl(`https://${domainMatch[1]}`);
+    if (safe) {
+      const pureNav = /^(?:open|go\s+to|visit|navigate\s+to|launch|load)\s+[a-z0-9.-]+(?:\/[^\s]*)?$/i.test(trimmed);
+      return { url: safe, navOnly: pureNav || !hasFollowUpAction };
+    }
+  }
+
+  // 3. Explicit navigation command to a named site (e.g. "open youtube", "go to wikipedia")
+  const namedNavMatch = trimmed.match(/^(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|launch|load)\s+([a-z0-9-]{2,40})(?:\s|$)/i);
+  if (namedNavMatch) {
+    const siteKey = namedNavMatch[1].toLowerCase();
+    const mapped = KNOWN_SITES[siteKey];
+    if (mapped) {
+      return { url: mapped, navOnly: !hasFollowUpAction };
+    }
+    // Single-token fallback like "open spotify" -> https://www.spotify.com
+    const safe = isSafeHttpUrl(`https://www.${siteKey}.com`);
+    if (safe) {
+      return { url: safe, navOnly: !hasFollowUpAction };
+    }
+  }
+
+  // 4. Starting on an internal page with a search/find goal -> open Google so loop can execute search
+  if (onInternalPage) {
+    for (const [key, siteUrl] of Object.entries(KNOWN_SITES)) {
+      if (new RegExp(`\\b${key}\\b`, 'i').test(trimmed)) {
+        return { url: siteUrl, navOnly: false };
+      }
+    }
+    if (/\b(?:search|find|google|query|look\s+up)\b/i.test(trimmed)) {
+      return { url: 'https://www.google.com', navOnly: false };
+    }
+  }
+
+  return null;
+}
+
+async function waitForTabReady(tabId: number, timeoutMs: number = 15_000): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      api.tabs.onUpdated.removeListener(onUpdated);
+      // Allow content script document_end init to attach message listener
+      setTimeout(resolve, 450);
+    };
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        api.tabs.onUpdated.removeListener(onUpdated);
+        reject(new Error('Page load timed out after 15s.'));
+      }
+    }, timeoutMs);
+    const onUpdated = (updatedId: number, info: any) => {
+      if (updatedId === tabId && info.status === 'complete') {
+        finish();
+      }
+    };
+    api.tabs.onUpdated.addListener(onUpdated);
+  });
+}
+
+async function navigateTab(tabId: number, targetUrl: string, maxSteps: number): Promise<void> {
+  const parsed = new URL(targetUrl);
+  api.runtime.sendMessage({
+    type: 'TASK_STATUS',
+    payload: { step: 0, max_steps: maxSteps, status: 'navigating', url: parsed.hostname },
+    timestamp_ms: Date.now(),
+  }).catch(() => {});
+
+  const loadPromise = waitForTabReady(tabId);
+  await api.tabs.update(tabId, { url: targetUrl });
+  await loadPromise;
+
+  addAuditEntry({
+    id: crypto.randomUUID(),
+    timestamp_ms: Date.now(),
+    request_id: generateRequestId(),
+    action_type: 'observe',
+    target_element_id: `navigate:${parsed.hostname}`,
+    confidence: 1.0,
+    result: 'executed',
+    risk_level: 'LOW',
+  });
+}
+
 // ─── Page Scanner & Privacy HUD Flow ───
 
 async function handleScanPage(): Promise<PrivacyHUDState> {
@@ -452,8 +610,8 @@ async function handleScanPage(): Promise<PrivacyHUDState> {
   if (!activeTab?.id) throw new Error('No active browser tab found');
 
   const url = activeTab.url || '';
-  if (url.startsWith('chrome://') || url.startsWith('chrome-extension://') || url.startsWith('edge://') || url.startsWith('about:')) {
-    throw new Error(`Cannot inspect internal browser page (${url}). Switch to a standard webpage.`);
+  if (isInternalBrowserUrl(url)) {
+    throw new Error(`Browser start page (${url}). Enter a website or task such as "open wikipedia.org" to begin.`);
   }
 
   const domResult = await requestDOMExtraction(activeTab.id);
@@ -637,10 +795,30 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
     const [tab] = await api.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) throw new Error('No active browser tab found');
     const url = tab.url || '';
-    if (url.startsWith('chrome://') || url.startsWith('chrome-extension://') || url.startsWith('edge://') || url.startsWith('about:')) {
-      throw new Error(`Cannot run agent on internal page (${url}). Switch to a regular website.`);
-    }
     const tabId = tab.id;
+    const onInternal = isInternalBrowserUrl(url);
+
+    // Navigate first if the goal asks to open a website or we are on an internal tab (e.g. chrome://newtab/)
+    const navPlan = resolveNavigationTarget(task.goal, onInternal);
+    if (navPlan) {
+      log(`Navigating tab ${tabId} to ${navPlan.url}`);
+      await navigateTab(tabId, navPlan.url, task.max_steps);
+      if (navPlan.navOnly || shouldStop) {
+        api.runtime.sendMessage({
+          type: 'TASK_STATUS',
+          payload: {
+            step: 1,
+            max_steps: task.max_steps,
+            status: shouldStop ? 'stopped' : 'complete',
+            request_id: currentRequestId,
+          },
+          timestamp_ms: Date.now(),
+        }).catch(() => {});
+        return;
+      }
+    } else if (onInternal) {
+      throw new Error('Cannot inspect this internal page directly. Include a website in your goal (e.g. "open youtube.com" or "open wikipedia.org") so PrivacySight can open it first.');
+    }
 
     let continueLoop = true;
 

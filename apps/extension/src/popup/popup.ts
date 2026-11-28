@@ -58,7 +58,9 @@ const auditLogEl = document.getElementById('audit-log') as HTMLElement;
 const psTotalEl = document.getElementById('ps-total') as HTMLElement;
 const psCategoriesEl = document.getElementById('ps-categories') as HTMLElement;
 const psMaskingToggle = document.getElementById('ps-masking-toggle') as HTMLInputElement;
+const psMaskingPill = document.getElementById('ps-masking-pill') as HTMLElement;
 const psSiteToggle = document.getElementById('ps-toggle') as HTMLInputElement;
+const psSitePill = document.getElementById('ps-site-pill') as HTMLElement;
 const psHostnameEl = document.getElementById('ps-hostname') as HTMLElement;
 
 const openSidepanel = document.getElementById('open-sidepanel') as HTMLAnchorElement;
@@ -210,6 +212,12 @@ confirmNo.addEventListener('click', () => {
 });
 
 // ─── Privacy Shield Logic ───
+function updatePill(pill: HTMLElement | null, active: boolean): void {
+  if (!pill) return;
+  pill.textContent = active ? 'ON' : 'OFF';
+  pill.className = active ? 'state-pill on' : 'state-pill';
+}
+
 function renderShieldStatus(status: any): void {
   const enabled = status.enabled ?? true;
   const total = status.total ?? 0;
@@ -220,6 +228,8 @@ function renderShieldStatus(status: any): void {
   statusDot.className = enabled ? 'status-dot' : 'status-dot off';
   psSiteToggle.checked = enabled;
   psMaskingToggle.checked = masking;
+  updatePill(psMaskingPill, masking);
+  updatePill(psSitePill, enabled);
   psHostnameEl.textContent = currentHostname || 'Current page';
   psTotalEl.textContent = String(total);
   psTabBadge.textContent = String(total);
@@ -238,6 +248,7 @@ function renderShieldStatus(status: any): void {
 }
 
 psSiteToggle.addEventListener('change', () => {
+  updatePill(psSitePill, psSiteToggle.checked);
   api.runtime.sendMessage({
     type: 'TOGGLE_SITE',
     payload: { hostname: currentHostname, enabled: psSiteToggle.checked },
@@ -245,6 +256,7 @@ psSiteToggle.addEventListener('change', () => {
 });
 
 psMaskingToggle.addEventListener('change', () => {
+  updatePill(psMaskingPill, psMaskingToggle.checked);
   api.runtime.sendMessage({
     type: 'TOGGLE_MASKING',
     payload: { enabled: psMaskingToggle.checked },
@@ -288,6 +300,7 @@ api.runtime.onMessage.addListener((message: any) => {
       const p = message.payload as any;
       statusSection.style.display = 'block';
       const labels: Record<string, string> = {
+        navigating: `Opening ${p.url || 'website'}...`,
         capturing: 'Capturing page...',
         sending: 'Evaluating locally...',
         executing: 'Executing action...',

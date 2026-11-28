@@ -70,9 +70,11 @@ const auditLogEl = document.getElementById('sp-audit-log') as HTMLElement;
 const totalEl = document.getElementById('sp-total') as HTMLElement;
 const categoriesEl = document.getElementById('sp-categories') as HTMLElement;
 const maskingToggle = document.getElementById('sp-masking-toggle') as HTMLInputElement;
+const maskingPill = document.getElementById('sp-masking-pill') as HTMLElement;
 const itemsList = document.getElementById('sp-items-list') as HTMLElement;
 const hostnameEl = document.getElementById('sp-hostname') as HTMLElement;
 const siteToggle = document.getElementById('sp-site-toggle') as HTMLInputElement;
+const sitePill = document.getElementById('sp-site-pill') as HTMLElement;
 
 // ─── State ───
 let currentHostname = '';
@@ -242,6 +244,12 @@ function renderLogEntry(entry: AuditLogEntry): void {
 }
 
 // ─── External Agent Shield Dashboard ───
+function updatePill(pill: HTMLElement | null, active: boolean): void {
+  if (!pill) return;
+  pill.textContent = active ? 'ON' : 'OFF';
+  pill.className = active ? 'state-pill on' : 'state-pill';
+}
+
 function renderShieldStatus(status: any): void {
   const enabled = status.enabled ?? true;
   const total = status.total ?? 0;
@@ -253,6 +261,8 @@ function renderShieldStatus(status: any): void {
 
   dot.className = enabled ? 'status-dot' : 'status-dot off';
   maskingToggle.checked = masking;
+  updatePill(maskingPill, masking);
+  updatePill(sitePill, enabled);
   totalEl.textContent = String(total);
   tabBadge.textContent = String(total);
   hostnameEl.textContent = currentHostname || '-';
@@ -297,6 +307,7 @@ function renderShieldStatus(status: any): void {
 }
 
 siteToggle.addEventListener('change', () => {
+  updatePill(sitePill, siteToggle.checked);
   api.runtime.sendMessage({
     type: 'TOGGLE_SITE',
     payload: { hostname: currentHostname, enabled: siteToggle.checked },
@@ -304,6 +315,7 @@ siteToggle.addEventListener('change', () => {
 });
 
 maskingToggle.addEventListener('change', () => {
+  updatePill(maskingPill, maskingToggle.checked);
   api.runtime.sendMessage({
     type: 'TOGGLE_MASKING',
     payload: { enabled: maskingToggle.checked },
@@ -325,6 +337,7 @@ api.runtime.onMessage.addListener((message: any) => {
       const p = message.payload as any;
       statusSection.style.display = 'block';
       const labels: Record<string, string> = {
+        navigating: `Opening ${p.url || 'website'}...`,
         capturing: 'Capturing DOM & page...',
         sending: 'Local reasoner evaluating...',
         executing: 'Executing safe action...',

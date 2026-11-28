@@ -91,7 +91,7 @@
 
       <section class="task-section">
         <label for="sp-task-goal">Agent Task Input</label>
-        <textarea id="sp-task-goal" rows="2" placeholder="e.g. Click Download Report button">Click Download Report</textarea>
+        <textarea id="sp-task-goal" rows="2" placeholder="e.g. Open youtube.com or click Download Report">Click Download Report</textarea>
 
         <div class="task-btn-row">
           <button id="sp-run-btn" class="btn-primary" data-testid="sp-run-btn">Run Task</button>
@@ -162,7 +162,10 @@
       <div class="masking-card">
         <div class="masking-row">
           <span class="masking-label">Shield from external AI agents</span>
-          <input type="checkbox" class="toggle toggle-sm" id="sp-masking-toggle">
+          <div class="toggle-meta">
+            <span class="state-pill" id="sp-masking-pill">OFF</span>
+            <input type="checkbox" class="toggle" id="sp-masking-toggle" aria-label="Shield from external AI agents">
+          </div>
         </div>
         <div class="masking-hint">Masks DOM text nodes, applies visual overlays, obscures unfocused inputs via CSS, and redacts accessibility attributes and clipboard copies.</div>
       </div>
@@ -180,7 +183,10 @@
       <div class="site-section" id="sp-site-section">
         <div class="site-row">
           <span class="site-hostname" id="sp-hostname">-</span>
-          <input type="checkbox" class="toggle toggle-sm" id="sp-site-toggle" checked>
+          <div class="toggle-meta">
+            <span class="state-pill on" id="sp-site-pill">ON</span>
+            <input type="checkbox" class="toggle toggle-sm" id="sp-site-toggle" checked aria-label="Enable Privacy Shield on this site">
+          </div>
         </div>
       </div>
 
