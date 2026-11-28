@@ -266,9 +266,9 @@ export function extractTextFromGoal(goal: string): string {
   if (!goal || typeof goal !== 'string') return '';
   let trimmed = goal.trim();
 
-  // Strip leading navigation clause (e.g. "open amazon.com and find me h&m tshirts" -> "find me h&m tshirts")
+  // Strip leading navigation clause (e.g. "open youtube.com , find me mrbeast" -> "find me mrbeast")
   trimmed = trimmed.replace(
-    /^(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|launch|load)\s+\S+(?:\s+(?:and|then)\s+|,\s*)/i,
+    /^(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|launch|load)\s+\S+(?:\s+(?:and|then)\s+|\s*,\s*)/i,
     ''
   ).trim() || trimmed;
 
@@ -287,9 +287,9 @@ export function extractTextFromGoal(goal: string): string {
   // 3. search/find/look up phrases:
   //    "search for Quantum Computing on Wikipedia"
   //    "find me h&m tshirts"
-  //    "look for wireless mouse in black"
+  //    "find me mrbeast and play the latest video" -> "mrbeast"
   const searchVerbMatch = trimmed.match(
-    /\b(?:search(?:\s+for)?|find(?:\s+me)?(?:\s+for)?|look\s+(?:for|up)|query(?:\s+for)?)\s+(.+?)(?:\s+(?:on|in|into|using)\s+(?:the\s+)?(?:[a-z0-9.-]+\.[a-z]{2,}|wikipedia|google|youtube|amazon|flipkart|bing|duckduckgo|search(?:\s+bar|\s+box)?|site|page)\b|$)/i
+    /\b(?:search(?:\s+for)?|find(?:\s+me)?(?:\s+for)?|look\s+(?:for|up)|query(?:\s+for)?)\s+(.+?)(?:\s*,\s*|\s+(?:and|then)\s+(?:click|play|watch|open|select|pick|choose|buy|add|download|scroll|submit|fill|enter|type|press)\b|\s+(?:on|in|into|using)\s+(?:the\s+)?(?:[a-z0-9.-]+\.[a-z]{2,}|wikipedia|google|youtube|amazon|flipkart|bing|duckduckgo|search(?:\s+bar|\s+box)?|site|page)\b|$)/i
   );
   if (searchVerbMatch && searchVerbMatch[1].trim()) {
     const candidate = searchVerbMatch[1].trim();

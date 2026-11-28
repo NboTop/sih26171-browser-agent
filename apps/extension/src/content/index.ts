@@ -208,8 +208,12 @@ function extractDOM(maxElements: number = 200): {
     const title = el.getAttribute('title');
     const name = el.getAttribute('name');
     const placeholder = (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ? el.placeholder : null;
-    const isSearchQueryInput = name === 'q' || name === 'search' || el.getAttribute('type') === 'search' || (title && title.toLowerCase().includes('search'));
+    const isSearchQueryInput = name === 'q' || name === 'search' || name === 'search_query' || el.getAttribute('type') === 'search' || (title && title.toLowerCase().includes('search'));
     const ariaLabel = rawAria || title || (placeholder ? placeholder.slice(0, 120) : null) || (isSearchQueryInput ? 'Search' : null);
+    let hrefHint: string | null = null;
+    if (el instanceof HTMLAnchorElement && el.pathname) {
+      hrefHint = el.pathname.slice(0, 60);
+    }
 
     results.push({
       id,
@@ -228,6 +232,7 @@ function extractDOM(maxElements: number = 200): {
         name: name || null,
         title: title || null,
         placeholder: placeholder || null,
+        href_hint: hrefHint,
       },
     });
   }
@@ -322,9 +327,13 @@ function executeType(target: HTMLElement, text: string, pressEnter: boolean = fa
       target.dispatchEvent(new KeyboardEvent('keyup', eventInit));
       const form = target.closest('form');
       if (form) {
-        const searchBtn = form.querySelector('input[name="btnK"], input[type="submit"], button[type="submit"]') as HTMLElement | null;
+        const searchBtn = form.querySelector('input[name="btnK"], input[type="submit"], button[type="submit"], button[aria-label="Search"], #search-icon-legacy') as HTMLElement | null;
         if (searchBtn && typeof searchBtn.click === 'function') { try { searchBtn.click(); } catch {} }
         try { form.requestSubmit(); } catch { try { form.submit(); } catch {} }
+      } else {
+        const searchContainer = target.closest('yt-searchbox, ytd-searchbox, [role="search"]');
+        const searchBtn = searchContainer?.querySelector('button[aria-label="Search"], button.ytSearchboxComponentSearchButton, #search-icon-legacy') as HTMLElement | null;
+        if (searchBtn && typeof searchBtn.click === 'function') { try { searchBtn.click(); } catch {} }
       }
     }
   }

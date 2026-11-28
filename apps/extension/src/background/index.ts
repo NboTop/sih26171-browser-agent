@@ -273,16 +273,34 @@ export function extractFillRequest(goal: string): { fieldHint: string; value: st
   return null;
 }
 
+export function stripLeadingNavClause(goal: string): string {
+  return (
+    goal
+      .trim()
+      .replace(/^(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|launch|load)\s+\S+(?:\s+(?:and|then)\s+|\s*,\s*)/i, '')
+      .trim() || goal.trim()
+  );
+}
+
+export function splitGoalSteps(goal: string): string[] {
+  const withoutNav = stripLeadingNavClause(goal);
+  const rawParts = withoutNav
+    .split(/\s*,\s*|\s+(?:and|then)\s+(?=(?:click|play|watch|open|select|pick|choose|buy|add|download|scroll|submit|fill|enter|type|search|find|look|press)\b)/i)
+    .map(p => p.trim())
+    .filter(Boolean);
+  return rawParts.length > 0 ? rawParts : [withoutNav];
+}
+
 export function localDeterministicReasoner(
   taskGoal: string,
   elements: DOMElement[],
-  requestId: string
+  requestId: string,
+  stepIndex: number = 0
 ): AgentResponse {
-  // Strip any leading navigation instruction (already executed before loop)
-  const effectiveGoal = taskGoal
-    .trim()
-    .replace(/^(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|launch|load)\s+\S+(?:\s+(?:and|then)\s+|,\s*)/i, '')
-    .trim() || taskGoal.trim();
+  const steps = splitGoalSteps(taskGoal);
+  const safeIndex = Math.max(0, Math.min(stepIndex, steps.length - 1));
+  const effectiveGoal = steps[safeIndex];
+  const hasMoreSteps = safeIndex + 1 < steps.length;
   const goalLower = effectiveGoal.toLowerCase();
 
   if (
@@ -315,7 +333,7 @@ export function localDeterministicReasoner(
           confidence: 0.95,
           requires_confirmation: true,
         },
-        next_observation: false,
+        next_observation: hasMoreSteps,
         explanation: 'Local deterministic reasoner matched user goal to Download Report button.',
         server_metrics: {
           queue_ms: 0,
@@ -367,7 +385,7 @@ export function localDeterministicReasoner(
           confidence: 0.98,
           requires_confirmation: false,
         },
-        next_observation: false,
+        next_observation: hasMoreSteps,
         explanation: `Local reasoner targeted search input "${searchInput.id}" with query "${query}" and submitted search.`,
         server_metrics: {
           queue_ms: 0,
@@ -375,6 +393,67 @@ export function localDeterministicReasoner(
           total_server_ms: 2,
           model: 'local-deterministic-reasoner',
         },
+      };
+    }
+  }
+
+  // Play / watch / open first or latest video / search result
+  const isPlayOrResultGoal = /\b(?:play|watch)\b/i.test(goalLower) || /\b(?:latest|first|top)\s+(?:video|result|product|item|link)\b/i.test(goalLower);
+  if (isPlayOrResultGoal) {
+    const contextWords = taskGoal
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(w => w.length > 2 && !['open', 'find', 'search', 'play', 'watch', 'latest', 'first', 'video', 'the', 'and', 'then', 'youtube', 'com'].includes(w));
+
+    let bestVideoEl: DOMElement | null = null;
+    let bestVideoScore = 0;
+    const navLabels = new Set(['home', 'shorts', 'subscriptions', 'you', 'history', 'sign in', 'skip navigation', 'explore', 'trending']);
+
+    for (const el of elements) {
+      if (!el.visible || el.disabled) continue;
+      if (el.tag !== 'a' && el.role !== 'link') continue;
+      const textLower = (el.text || '').toLowerCase().trim();
+      const ariaLower = (el.aria_label || '').toLowerCase();
+      const idLower = (el.id || '').toLowerCase();
+      const hrefHint = (el.attributes?.href_hint || '').toLowerCase();
+      if (navLabels.has(textLower)) continue;
+
+      let vScore = 0;
+      if (idLower === 'video-title' || idLower.includes('video-title')) vScore += 120;
+      if (hrefHint.startsWith('/watch')) vScore += 120;
+      if (/\b(?:views?|ago|minutes?|seconds?|hours?|streamed)\b/i.test(ariaLower)) vScore += 45;
+      if (textLower.length >= 10) vScore += 25;
+      for (const cw of contextWords) {
+        if (textLower.includes(cw) || ariaLower.includes(cw)) vScore += 35;
+      }
+
+      if (vScore > bestVideoScore) {
+        bestVideoScore = vScore;
+        bestVideoEl = el;
+      }
+    }
+
+    if (bestVideoEl && bestVideoScore >= 60) {
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        request_id: requestId,
+        status: 'ok',
+        action: {
+          type: 'click',
+          target: {
+            element_id: bestVideoEl.id,
+            bbox: bestVideoEl.bbox,
+            selector_hint: `[data-agent-id='${bestVideoEl.id}']`,
+            text_hint: (bestVideoEl.text || bestVideoEl.aria_label || bestVideoEl.id).slice(0, 50),
+          },
+          arguments: {},
+          confidence: 0.94,
+          requires_confirmation: false,
+        },
+        next_observation: hasMoreSteps,
+        explanation: `Local reasoner opening matched result "${(bestVideoEl.text || bestVideoEl.aria_label || bestVideoEl.id).slice(0, 40)}".`,
+        server_metrics: { queue_ms: 0, inference_ms: 2, total_server_ms: 2, model: 'local-deterministic-reasoner' },
       };
     }
   }
@@ -404,7 +483,7 @@ export function localDeterministicReasoner(
           confidence: 0.92,
           requires_confirmation: false,
         },
-        next_observation: false,
+        next_observation: hasMoreSteps,
         explanation: `Local reasoner scrolling page (${deltaX}, ${deltaY}).`,
         server_metrics: { queue_ms: 0, inference_ms: 2, total_server_ms: 2, model: 'local-deterministic-reasoner' },
       };
@@ -500,7 +579,7 @@ export function localDeterministicReasoner(
         confidence: 0.95,
         requires_confirmation: el.id === 'download-report',
       },
-      next_observation: false,
+      next_observation: hasMoreSteps,
       explanation: actionType === 'type'
         ? `Local reasoner typed "${args.text}" into ${el.id}${args.press_enter ? ' and submitted search' : ''}.`
         : `Local reasoner matched element "${(el.text || el.aria_label || el.id).slice(0, 30)}"`,
@@ -533,7 +612,7 @@ export function localDeterministicReasoner(
         confidence: 0.85,
         requires_confirmation: firstButton.id === 'download-report',
       },
-      next_observation: false,
+      next_observation: hasMoreSteps,
       explanation: `Local reasoner default: clicking "${firstButton.text.slice(0, 30)}"`,
       server_metrics: {
         queue_ms: 0,
@@ -659,7 +738,7 @@ export function resolveNavigationTarget(goal: string, onInternalPage: boolean): 
   }
 
   // 3. Explicit navigation command to a named site (e.g. "open youtube", "go to wikipedia")
-  const namedNavMatch = trimmed.match(/^(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|launch|load)\s+([a-z0-9-]{2,40})(?:\s|$)/i);
+  const namedNavMatch = trimmed.match(/^(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|launch|load)\s+([a-z0-9-]{2,40})(?:\s|,|$)/i);
   if (namedNavMatch) {
     const siteKey = namedNavMatch[1].toLowerCase();
     const mapped = KNOWN_SITES[siteKey];
@@ -899,12 +978,13 @@ async function requestApproval(
 export async function dispatchReasoning(
   request: AgentRequest,
   task: TaskSpec,
-  overrideConfig?: ExtensionConfig
+  overrideConfig?: ExtensionConfig,
+  stepIndex: number = 0
 ): Promise<AgentResponse> {
   const cfg = overrideConfig || config;
   if (cfg.mock_mode) {
     await new Promise(resolve => setTimeout(resolve, 30));
-    return localDeterministicReasoner(task.goal, request.dom_context.elements, request.request_id);
+    return localDeterministicReasoner(task.goal, request.dom_context.elements, request.request_id, stepIndex);
   }
 
   try {
@@ -927,7 +1007,7 @@ export async function dispatchReasoning(
   } catch (err) {
     // Graceful offline fallback: if local/remote server is unreachable, use local on-device reasoner
     log('Remote endpoint unreachable — falling back to local deterministic reasoner', err);
-    return localDeterministicReasoner(task.goal, request.dom_context.elements, request.request_id);
+    return localDeterministicReasoner(task.goal, request.dom_context.elements, request.request_id, stepIndex);
   }
 }
 
@@ -1095,7 +1175,7 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
 
       let response: AgentResponse;
       try {
-        response = await dispatchReasoning(agentRequest, task);
+        response = await dispatchReasoning(agentRequest, task, undefined, stepCount - 1);
       } catch (err) {
         addAuditEntry({
           id: crypto.randomUUID(),
@@ -1265,6 +1345,10 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
       }
 
       continueLoop = continueLoop && response.next_observation;
+      if (continueLoop && action.type === 'type' && action.arguments?.press_enter === true) {
+        // Give SPA search pages (e.g. YouTube, Amazon) time to render results before next step
+        await new Promise(resolve => setTimeout(resolve, 1600));
+      }
     }
 
     log(`Agent loop complete. Steps: ${stepCount}`);

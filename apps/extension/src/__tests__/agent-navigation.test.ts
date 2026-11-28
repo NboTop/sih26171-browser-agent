@@ -6,6 +6,7 @@ import {
   localDeterministicReasoner,
   extractFillRequest,
   dispatchReasoning,
+  splitGoalSteps,
 } from '../background/index.js';
 import type { DOMElement, AgentRequest } from '@sih26171/protocol';
 import { DEFAULT_CONFIG, PROTOCOL_VERSION, extractTextFromGoal } from '@sih26171/protocol';
@@ -203,5 +204,67 @@ describe('Built-in Agent Website Navigation & Reasoner', () => {
     expect(resp.action.target.element_id).toBe('twotabsearchtextbox');
     expect(resp.action.arguments.text).toBe('h&m tshirts');
     expect(resp.action.arguments.press_enter).toBe(true);
+  });
+
+  it('handles multi-step "open youtube.com , find me mrbeast and play the latest video"', () => {
+    const goal = 'open youtube.com , find me mrbeast and play the latest video';
+    expect(extractTextFromGoal(goal)).toBe('mrbeast');
+    expect(splitGoalSteps(goal)).toEqual(['find me mrbeast', 'play the latest video']);
+
+    const ytHomeElements: DOMElement[] = [
+      {
+        id: 'e_search',
+        tag: 'input',
+        role: 'textbox',
+        text: '',
+        aria_label: 'Search',
+        input_type: 'text',
+        value_state: 'empty',
+        disabled: false,
+        visible: true,
+        bbox: { x: 0.3, y: 0.02, w: 0.4, h: 0.04 },
+        attributes: { autocomplete: null, data_agent_id: 'e_search', name: 'search_query' },
+      },
+    ];
+
+    const step1 = localDeterministicReasoner(goal, ytHomeElements, 'req-yt-1', 0);
+    expect(step1.action.type).toBe('type');
+    expect(step1.action.arguments.text).toBe('mrbeast');
+    expect(step1.action.arguments.press_enter).toBe(true);
+    expect(step1.next_observation).toBe(true);
+
+    const ytResultsElements: DOMElement[] = [
+      {
+        id: 'nav-home',
+        tag: 'a',
+        role: 'link',
+        text: 'Home',
+        aria_label: 'Home',
+        input_type: null,
+        value_state: 'empty',
+        disabled: false,
+        visible: true,
+        bbox: { x: 0.02, y: 0.1, w: 0.1, h: 0.04 },
+        attributes: { autocomplete: null, data_agent_id: 'nav-home', href_hint: '/' },
+      },
+      {
+        id: 'video-title',
+        tag: 'a',
+        role: 'link',
+        text: '$1 vs $500,000 Experience!',
+        aria_label: '$1 vs $500,000 Experience! by MrBeast 45M views 2 days ago 18 minutes',
+        input_type: null,
+        value_state: 'empty',
+        disabled: false,
+        visible: true,
+        bbox: { x: 0.35, y: 0.25, w: 0.4, h: 0.05 },
+        attributes: { autocomplete: null, data_agent_id: 'video-title', href_hint: '/watch' },
+      },
+    ];
+
+    const step2 = localDeterministicReasoner(goal, ytResultsElements, 'req-yt-2', 1);
+    expect(step2.action.type).toBe('click');
+    expect(step2.action.target.element_id).toBe('video-title');
+    expect(step2.next_observation).toBe(false);
   });
 });
