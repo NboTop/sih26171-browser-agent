@@ -1,10 +1,11 @@
 # PrivacySight
 
-A privacy shield for the age of AI browser agents.
+A privacy-first browser agent with a built-in fail-closed PII firewall — plus an external-agent Privacy Shield for masking sensitive data when you run third-party AI browser agents.
 
-PrivacySight is a browser extension that detects and masks sensitive data on every page you visit — before any AI agent can read it. Emails, phone numbers, Aadhaar IDs, PAN numbers, credit cards, passwords — all detected locally and optionally replaced in the DOM so agent extensions see masked values instead of your real data.
+PrivacySight is built around two modes in one extension:
 
-Think of it as an ad blocker, but for your personal data.
+1. **Built-in Browser Agent (Primary)**: Execute browser tasks through PrivacySight's local DOM-first perception pipeline, PII redactor, fail-closed privacy firewall, and explicit human approval cards for high-risk actions.
+2. **External Agent Privacy Shield**: Enable DOM text masking, visual overlays, non-destructive input CSS hiding, accessibility attribute masking, and clipboard redaction when using third-party extension agents (such as Claude Computer Use extensions, OpenAI Operator, Mariner, or custom browser scripts).
 
 ---
 
@@ -17,131 +18,64 @@ npm run build
 
 ### Load in Chrome
 
-1. Open `chrome://extensions`, enable Developer mode
-2. Click Load unpacked → select `apps/extension/dist/chrome`
-3. Click the PrivacySight icon to see detected items
-4. Toggle **Shield from AI agents** to activate masking
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select `apps/extension/dist/chrome`.
+3. Click the **PrivacySight** toolbar icon to open the **Built-in Agent** or switch to the **Privacy Shield** tab, or click **Open Dashboard** for the side panel.
 
 ### Load in Firefox
 
-1. Open `about:debugging#/runtime/this-firefox`
-2. Click Load Temporary Add-on → select `apps/extension/dist/firefox/manifest.json`
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Click **Load Temporary Add-on** and select `apps/extension/dist/firefox/manifest.json`.
 
 ---
 
-## Using with your AI agent
+## Mode 1: Built-in PrivacySight Agent
 
-PrivacySight runs alongside any AI browser agent. Install PrivacySight first, then use your agent normally. When the shield is on, the agent sees masked data instead of your real information.
+PrivacySight's native agent keeps sensitive values local and never sends raw passwords, hidden elements, or raw screenshot pixels when operating in local mode:
 
-### Claude Computer Use
-
-Claude Computer Use takes screenshots of your browser and reads the DOM to perform actions.
-
-1. Install PrivacySight and enable it
-2. Turn on **Shield from AI agents** in the popup
-3. Start your Claude Computer Use session normally
-4. PrivacySight places visual overlays on detected PII — Claude's screenshots capture the masked values, not your real data
-5. The DOM is also masked, so Claude cannot read real values through element inspection
-
-### OpenAI Operator
-
-Operator reads the page DOM and interacts with elements on your behalf.
-
-1. Install PrivacySight and enable it
-2. Turn on **Shield from AI agents**
-3. Open Operator and give it a task
-4. Operator reads the DOM — but PrivacySight has already replaced sensitive text nodes with masked versions
-5. Input field values are also masked, so Operator cannot extract typed data
-
-### Google Mariner / Project Mariner
-
-Mariner uses the accessibility tree and visual understanding to navigate pages.
-
-1. Install PrivacySight and enable it
-2. Turn on **Shield from AI agents**
-3. Start a Mariner session
-4. PrivacySight overrides `aria-label` and `title` attributes with masked values, so the accessibility tree shows masked data
-5. Visual overlays cover PII on screen, so visual understanding also sees masked content
-
-### Browser-Use, LaVague, or custom agents
-
-Any agent that accesses pages through a browser extension, Puppeteer, Playwright, or Selenium:
-
-1. Install PrivacySight in the same browser profile the agent uses
-2. Turn on **Shield from AI agents**
-3. Run your agent normally
-4. PrivacySight's content script runs at `document_end` — before most agent scripts load at `document_idle`
-5. By the time the agent reads the page, all 6 protection layers are active
-
-### Any other agent
-
-If your agent reads web pages through a browser, PrivacySight protects you. The 6 protection layers cover every access method:
-
-| Access method | Protection layer |
-|---|---|
-| Reading DOM text | Text node values replaced with masked versions |
-| Reading input values | Input `.value` properties replaced |
-| Taking screenshots | CSS overlays render masked text visually |
-| Reading accessibility tree | `aria-label` and `title` attributes overridden |
-| Copying text via clipboard | Copy/cut events intercepted, PII masked in clipboard |
-| Watching user input | Real-time input monitoring flags new PII |
+- **Local DOM-first perception**: Extracts visible interactive elements, drops `aria-hidden` and invisible elements, and never serializes typed password values.
+- **Fail-closed privacy firewall**: Scans and redacts emails, phone numbers, Aadhaar IDs (Verhoeff-validated), PANs, Luhn-validated payment cards, and secrets before any reasoning payload is constructed; aborts on verification failure.
+- **Local deterministic reasoner**: Runs offline out of the box (`Local Mode`) with optional sanitized dispatch to a configured endpoint.
+- **Risk-gated approval flow**: High-risk actions (file downloads, form submissions, destructive actions) pause execution behind an explicit **Approve and execute / Cancel** card with target revalidation.
+- **Sanitized audit log**: Records action metadata without storing secret values.
 
 ---
 
-## How it works
+## Mode 2: Using Privacy Shield with External AI Agents
 
-```
- Page loads
-   │
-   ▼
- Content script runs at document_end (before agent scripts)
-   │
-   ▼
- Scans all text nodes and input fields for PII
-   │
-   ▼
- Badge shows count of detected items
-   │
-   ▼
- Shield toggle activates 6 protection layers:
-   ├─ DOM text masking
-   ├─ Input value masking
-   ├─ Visual overlays (for screenshots)
-   ├─ Accessibility tree masking
-   ├─ Clipboard interception
-   └─ Real-time input monitoring
-   │
-   ▼
- MutationObserver re-scans on page changes
-```
+When you prefer to run another AI agent in your browser, switch to the **Privacy Shield** tab (in the popup or side panel) and turn on **Shield from external AI agents**.
+
+### Supported setup with external agents
+
+- **Extension-based agents in the same browser profile**: Install PrivacySight in the same browser profile. Turn on **Shield from external AI agents** before starting your session so detected text nodes, visual overlays, accessibility attributes (`aria-label`, `title`, `alt`), and copy/cut clipboard selections are masked in the active tab.
+- **Claude Computer Use / visual browser extensions**: Visual overlays cover detected text PII inside page containers so extension-visible page captures reflect masked values.
+- **DOM / accessibility-tree extension agents (Operator, Mariner, custom scripts)**: Masked text nodes and overridden `aria-label`, `title`, and `alt` attributes replace detected PII values in the live DOM tree.
+
+### Protection layers
+
+| Access path | Mechanism | Notes |
+|---|---|---|
+| DOM text nodes | Replaces matched PII substrings with masked values (supports multiple matches per node) | Reversible on toggle off |
+| Visual overlays | Renders `.ps-visual-shield` overlays over masked text nodes | Can be affected by complex CSS stacking contexts or `<canvas>` |
+| Input fields | Applies `-webkit-text-security: disc` via `data-ps-input-masked` when unfocused | Preserves `.value` so React/Vue controlled forms still work; scripts reading `.value` directly are not blocked |
+| Accessibility attributes | Masks PII inside `aria-label`, `title`, and `alt` attributes | Does not override computed accessible names of arbitrary nested elements |
+| Clipboard | Intercepts `copy` and `cut` events and masks matched PII in clipboard text | Covers user/selection copy events, not arbitrary programmatic `navigator.clipboard.writeText()` |
+| Dynamic & embedded DOM | `MutationObserver` rescans on DOM changes, open Shadow DOM roots, and same-origin iframes | Cross-origin iframes and closed Shadow DOMs are inaccessible |
 
 ---
 
-## Features
+## Known Limitations & Threat Model
 
-- **Always-on scanning** — detects PII on every page automatically
-- **6-layer protection** — DOM, visual, accessibility, clipboard, input values, and real-time monitoring
-- **Per-category toggles** — enable or disable detection for each data type
-- **Per-site toggle** — disable protection on sites you trust
-- **Badge counter** — shows how many items are shielded on the current page
-- **Dashboard** — side panel with full breakdown of detected items
-- **Works with any agent** — Claude, Operator, Mariner, Browser-Use, or any browser automation
-- **Fully offline** — zero external network dependencies
+Browser extensions operate inside the content-script security boundary and have well-defined limits:
 
----
-
-## What it detects
-
-| Category | Method |
-|---|---|
-| Email addresses | Regex pattern matching |
-| Phone numbers | +91 Indian mobile and international formats |
-| Aadhaar numbers | 4-4-4 digit pattern |
-| PAN numbers | ABCDE1234F format |
-| Credit cards | 4-group 16-digit pattern |
-| Passwords | Input type and autocomplete detection |
-| Names | Label and autocomplete inference |
-| Addresses | Label and autocomplete inference |
+- **Timing (`document_end`)**: PrivacySight injects at `document_end`. It does **not** guarantee execution before scripts injected earlier (`document_start`), browser-internal scripts, or automation already attached to the page.
+- **CDP / OS-level agents**: Automation tools connecting outside the browser profile, reading page memory via Chrome DevTools Protocol (CDP), or capturing OS-level screen buffers bypass extension DOM/CSS protections. PrivacySight is designed primarily as a first-party privacy-gated browser agent plus an in-profile extension shield for other extension agents.
+- **Non-destructive inputs**: To avoid breaking typing, validation, and React/Vue controlled form state, PrivacySight does **not** overwrite `HTMLInputElement.value`. An external script with DOM access that explicitly reads `input.value` can still read non-password field values.
+- **Detection heuristics**:
+  - Credit cards require a 13–19 digit **Luhn checksum** match.
+  - Aadhaar numbers require a 12-digit **UIDAI Verhoeff checksum** match (and reject `0`/`1` prefixes and repeated-digit sequences).
+  - Name, address, and password-field detection on inputs uses HTML `type`, `autocomplete`, and label/placeholder heuristics, which can miss unlabeled fields or flag generic labels.
+- **Stacking contexts & cross-origin frames**: Visual overlays may be occluded by elements with isolated stacking contexts or rendered inside `<canvas>`/`WebGL`. Cross-origin iframes cannot be inspected or masked by a parent page content script.
 
 ---
 
@@ -150,13 +84,21 @@ If your agent reads web pages through a browser, PrivacySight protects you. The 
 ```
 apps/extension/
 ├── src/
-│   ├── content/     # 6-layer PII scanner and masker
-│   ├── background/  # Badge, settings, message routing
-│   ├── popup/       # Quick shield status
-│   └── sidepanel/   # Full dashboard
+│   ├── content/     # Built-in agent DOM extraction/execution + Privacy Shield scanner/masker
+│   ├── background/  # Agent loop, fail-closed firewall, approval gates, shield badge/settings
+│   ├── popup/       # Quick switcher UI (Built-in Agent + Privacy Shield)
+│   └── sidepanel/   # Full Privacy HUD, approval cards, audit log, & Shield dashboard
 └── dist/
     ├── chrome/      # Manifest V3
     └── firefox/     # Manifest V3 + gecko
+
+packages/
+├── agent/           # Browser agent orchestration
+├── policy/          # Risk classification and approval state machine
+├── privacy/         # PII detection, Verhoeff checksum, redaction, verification
+├── perception/      # DOM ranking and payload budgeting
+├── protocol/        # Typed messages, schemas, validation
+└── vision/          # On-device ONNX WASM detection & OCR utilities
 ```
 
 ---
@@ -164,18 +106,26 @@ apps/extension/
 ## Development
 
 ```bash
+# Install dependencies
 npm install
-npm run build:extension:chrome    # Chrome build
-npm run build:extension:firefox   # Firefox build
-npm test                          # 254 tests, 19 suites
+
+# Build packages + Chrome & Firefox extension bundles
+npm run build
+
+# Build Chrome extension only
+npm run build:extension:chrome
+
+# Build Firefox extension only
+npm run build:extension:firefox
+
+# Run all workspace test suites
+npm test
 ```
 
 ---
 
 ## Privacy guarantee
 
-- Everything runs on your device
-- No data is transmitted anywhere
-- No external API calls
-- No CDN dependencies
-- Fully air-gapped capable
+- All detection, redaction, DOM masking, and local deterministic reasoning run on your device.
+- In default offline mode, no page content, DOM values, or screenshots leave the browser.
+- Zero external CDN dependencies.

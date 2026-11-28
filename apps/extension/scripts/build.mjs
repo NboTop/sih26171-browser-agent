@@ -24,7 +24,7 @@ function generateManifest(target) {
     manifest_version: 3,
     name: 'PrivacySight',
     version: '0.1.0',
-    description: 'On-device PII detection and DOM masking — a privacy shield for every page',
+    description: 'Privacy-first browser agent with on-device PII firewall and external-agent privacy shield',
     permissions: [
       'activeTab',
       'tabs',

@@ -1,9 +1,975 @@
-// ─── PrivacySight Background Service Worker ───
-// Manages per-tab stats, badge, settings, and message routing.
+// ─── apps/extension/src/background/index.ts ───
+// Background service worker:
+// 1. BUILT-IN AGENT: Orchestrates the privacy-first agent loop, Privacy HUD, and Risk-Gated Approvals.
+// 2. PRIVACY SHIELD: Manages per-tab PII stats, badge counter, and masking settings for external AI agents.
+
+import type {
+  AgentRequest,
+  AgentResponse,
+  ActionCommand,
+  ActionType,
+  TaskSpec,
+  ExtensionConfig,
+  AuditLogEntry,
+  DOMElement,
+  DOMContext,
+  ViewportInfo,
+  ScreenshotInfo,
+  PrivacyHUDState,
+  RiskLevel,
+} from '@sih26171/protocol';
+import {
+  PROTOCOL_VERSION,
+  DEFAULT_CONFIG,
+  validateAgentResponse,
+  isConfidenceSufficient,
+  extractTextFromGoal,
+} from '@sih26171/protocol';
+import { sanitizeBeforeSend } from '@sih26171/privacy';
+import { computeSHA256, stripDataUrlPrefix, rankAndBudgetElements } from '@sih26171/perception';
+import {
+  classifyActionRisk,
+  evaluateLocalPolicy,
+  createApprovalBinding,
+  transitionApprovalState,
+} from '@sih26171/policy';
+import type { ApprovalBinding } from '@sih26171/policy';
 
 const api = (globalThis as any).chrome || (globalThis as any).browser;
 
-// ─── Types ───
+// ═══════════════════════════════════════════════════════════════
+// PART 1: BUILT-IN AGENT STATE & HELPERS
+// ═══════════════════════════════════════════════════════════════
+
+let config: ExtensionConfig = { ...DEFAULT_CONFIG };
+let auditLog: AuditLogEntry[] = [];
+let isRunning = false;
+let shouldStop = false;
+let currentRequestId: string | null = null;
+let stepCount = 0;
+let lastHUDState: PrivacyHUDState | null = null;
+let pendingApproval: {
+  action: ActionCommand;
+  risk_level: RiskLevel;
+  reason: string;
+  target_label: string;
+  command_id?: string;
+  target_fingerprint?: string;
+  trusted_session_token?: string;
+} | null = null;
+
+function generateRequestId(): string {
+  return crypto.randomUUID();
+}
+
+function log(msg: string, data?: any): void {
+  console.log(`[PrivacySight:BG] ${msg}`, data || '');
+}
+
+function addAuditEntry(entry: AuditLogEntry): void {
+  auditLog.push(entry);
+  if (api?.runtime?.sendMessage) {
+    api.runtime.sendMessage({
+      type: 'AUDIT_LOG_ENTRY',
+      payload: entry,
+      timestamp_ms: Date.now(),
+    }).catch(() => {});
+  }
+}
+
+async function loadConfig(): Promise<void> {
+  try {
+    const stored = await api.storage.local.get('agent_config');
+    if (stored.agent_config) {
+      config = { ...DEFAULT_CONFIG, ...stored.agent_config };
+    }
+  } catch {
+    config = { ...DEFAULT_CONFIG };
+  }
+}
+
+async function saveConfig(updates: Partial<ExtensionConfig>): Promise<void> {
+  config = { ...config, ...updates };
+  await api.storage.local.set({ agent_config: config });
+}
+
+// ─── Safe Screenshot Capture (local metadata only) ───
+
+async function captureScreenshot(): Promise<{
+  base64: string;
+  info: ScreenshotInfo;
+  capture_ms: number;
+}> {
+  const start = performance.now();
+  try {
+    const isChrome = !!api.runtime?.getManifest;
+    const format = isChrome ? 'webp' : 'png';
+
+    const dataUrl: string = await api.tabs.captureVisibleTab(undefined, {
+      format,
+      quality: config.screenshot_quality,
+    });
+
+    const base64 = stripDataUrlPrefix(dataUrl);
+    const sha256 = await computeSHA256(base64);
+
+    const binaryStr = atob(base64);
+    const bytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) {
+      bytes[i] = binaryStr.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: `image/${format}` });
+    const bitmap = await createImageBitmap(blob);
+    const width = bitmap.width;
+    const height = bitmap.height;
+    bitmap.close();
+
+    return {
+      base64,
+      info: {
+        media_type: `image/${format}` as ScreenshotInfo['media_type'],
+        width,
+        height,
+        quality: config.screenshot_quality,
+        sha256,
+      },
+      capture_ms: performance.now() - start,
+    };
+  } catch {
+    return {
+      base64: '',
+      info: {
+        media_type: 'image/png' as ScreenshotInfo['media_type'],
+        width: 1280,
+        height: 720,
+        quality: config.screenshot_quality,
+        sha256: '0'.repeat(64),
+      },
+      capture_ms: performance.now() - start,
+    };
+  }
+}
+
+// ─── DOM Extraction & Action Execution (via content script) ───
+
+async function requestDOMExtraction(tabId: number): Promise<{
+  dom_context: DOMContext;
+  viewport: ViewportInfo;
+  extraction_ms: number;
+  total_scanned: number;
+  retained_count: number;
+  dropped_count: number;
+}> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(
+      () => reject(new Error('DOM extraction timed out after 10s. Refresh the page and try again.')),
+      10_000
+    );
+
+    api.tabs.sendMessage(
+      tabId,
+      { type: 'SCAN_PAGE', payload: null, timestamp_ms: Date.now() },
+      (response: any) => {
+        clearTimeout(timeout);
+        if (api.runtime.lastError) {
+          const rawMsg = api.runtime.lastError.message || '';
+          if (rawMsg.includes('Receiving end does not exist')) {
+            reject(new Error('Could not connect to page. Refresh the tab or check extension permissions for file:// URLs.'));
+          } else {
+            reject(new Error(rawMsg));
+          }
+          return;
+        }
+        if (response && response.payload) {
+          resolve(response.payload);
+        } else {
+          reject(new Error('Empty response from content script'));
+        }
+      }
+    );
+  });
+}
+
+async function requestActionExecution(
+  tabId: number,
+  action: ActionCommand
+): Promise<{ success: boolean; error?: string; execution_ms: number }> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Action execution timed out')), 15_000);
+
+    api.tabs.sendMessage(
+      tabId,
+      { type: 'EXECUTE_ACTION', payload: action, timestamp_ms: Date.now() },
+      (response: any) => {
+        clearTimeout(timeout);
+        if (api.runtime.lastError) {
+          const rawMsg = api.runtime.lastError.message || '';
+          if (rawMsg.includes('Receiving end does not exist')) {
+            reject(new Error('Could not connect to page. Refresh the tab and try again.'));
+          } else {
+            reject(new Error(rawMsg));
+          }
+          return;
+        }
+        if (response && response.payload) {
+          resolve(response.payload);
+        } else {
+          resolve({ success: false, error: 'Empty execution response', execution_ms: 0 });
+        }
+      }
+    );
+  });
+}
+
+export { classifyActionRisk };
+
+// ─── Local Deterministic Reasoner ───
+
+export function localDeterministicReasoner(
+  taskGoal: string,
+  elements: DOMElement[],
+  requestId: string
+): AgentResponse {
+  const goalLower = taskGoal.toLowerCase();
+
+  if (
+    goalLower.includes('download') ||
+    goalLower.includes('report') ||
+    goalLower.includes('confidential') ||
+    goalLower.includes('quarterly')
+  ) {
+    const downloadEl = elements.find(
+      el =>
+        el.id === 'download-report' ||
+        el.text.toLowerCase().includes('download report') ||
+        (el.aria_label && el.aria_label.toLowerCase().includes('download report'))
+    );
+
+    if (downloadEl) {
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        request_id: requestId,
+        status: 'ok',
+        action: {
+          type: 'click',
+          target: {
+            element_id: downloadEl.id,
+            bbox: downloadEl.bbox,
+            selector_hint: '#download-report',
+            text_hint: downloadEl.text || 'Download Report',
+          },
+          arguments: {},
+          confidence: 0.95,
+          requires_confirmation: true,
+        },
+        next_observation: false,
+        explanation: 'Local deterministic reasoner matched user goal to Download Report button.',
+        server_metrics: {
+          queue_ms: 0,
+          inference_ms: 2,
+          total_server_ms: 2,
+          model: 'local-deterministic-reasoner',
+        },
+      };
+    }
+  }
+
+  const isSearchGoal =
+    goalLower.includes('search') ||
+    goalLower.includes('find') ||
+    goalLower.includes('google') ||
+    goalLower.includes('query');
+
+  if (isSearchGoal) {
+    const searchInput = elements.find(
+      el =>
+        el.visible &&
+        !el.disabled &&
+        (el.tag === 'textarea' || el.tag === 'input' || el.role === 'textbox' || el.role === 'combobox') &&
+        (el.attributes?.name === 'q' ||
+          (el.attributes?.name && el.attributes.name.toLowerCase().includes('search')) ||
+          (el.attributes?.title && el.attributes.title.toLowerCase().includes('search')) ||
+          (el.aria_label && el.aria_label.toLowerCase().includes('search')) ||
+          el.input_type === 'search' ||
+          el.id.toLowerCase().includes('search'))
+    );
+
+    if (searchInput) {
+      const query = extractTextFromGoal(taskGoal) || 'Artificial Intelligence';
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        request_id: requestId,
+        status: 'ok',
+        action: {
+          type: 'type',
+          target: {
+            element_id: searchInput.id,
+            bbox: searchInput.bbox,
+            selector_hint: `[data-agent-id='${searchInput.id}']`,
+            text_hint: searchInput.text.slice(0, 50),
+          },
+          arguments: { text: query, press_enter: true },
+          confidence: 0.98,
+          requires_confirmation: false,
+        },
+        next_observation: false,
+        explanation: `Local reasoner targeted search input "${searchInput.id}" with query "${query}" and submitted search.`,
+        server_metrics: {
+          queue_ms: 0,
+          inference_ms: 2,
+          total_server_ms: 2,
+          model: 'local-deterministic-reasoner',
+        },
+      };
+    }
+  }
+
+  for (const el of elements) {
+    if (!el.visible || el.disabled) continue;
+    const idLower = (el.id || '').toLowerCase();
+    const textLower = (el.text || '').toLowerCase();
+    const ariaLower = (el.aria_label || '').toLowerCase();
+    const matchesId = idLower && (goalLower.includes(idLower) || idLower.includes(goalLower) || goalLower.split(/\s+/).some(w => w.length > 2 && idLower.includes(w)));
+    const matchesText = textLower && goalLower.includes(textLower);
+    const matchesAria = ariaLower && goalLower.includes(ariaLower);
+
+    if (matchesId || matchesText || matchesAria) {
+      const isTextbox = el.role === 'textbox' || el.tag === 'input' || el.tag === 'textarea';
+      const isTypeGoal =
+        goalLower.includes('type') ||
+        goalLower.includes('enter') ||
+        goalLower.includes('write') ||
+        goalLower.includes('search') ||
+        goalLower.includes('find');
+      const actionType: ActionType = (isTextbox && isTypeGoal) ? 'type' : 'click';
+      const args: Record<string, unknown> = {};
+      if (actionType === 'type') {
+        const query = extractTextFromGoal(taskGoal);
+        args.text = query || 'Artificial Intelligence';
+        const isSearch =
+          goalLower.includes('search') ||
+          goalLower.includes('enter') ||
+          goalLower.includes('find') ||
+          el.input_type === 'search' ||
+          idLower.includes('search');
+        if (isSearch) args.press_enter = true;
+      }
+
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        request_id: requestId,
+        status: 'ok',
+        action: {
+          type: actionType,
+          target: {
+            element_id: el.id,
+            bbox: el.bbox,
+            selector_hint: `[data-agent-id='${el.id}']`,
+            text_hint: el.text.slice(0, 50),
+          },
+          arguments: args,
+          confidence: 0.95,
+          requires_confirmation: el.id === 'download-report',
+        },
+        next_observation: false,
+        explanation: actionType === 'type'
+          ? `Local reasoner typed "${args.text}" into ${el.id}${args.press_enter ? ' and submitted search' : ''}.`
+          : `Local reasoner matched element "${el.text.slice(0, 30)}"`,
+        server_metrics: {
+          queue_ms: 0,
+          inference_ms: 2,
+          total_server_ms: 2,
+          model: 'local-deterministic-reasoner',
+        },
+      };
+    }
+  }
+
+  const firstButton = elements.find(
+    el => (el.role === 'button' || el.tag === 'button') && el.visible && !el.disabled
+  );
+  if (firstButton) {
+    return {
+      protocol_version: PROTOCOL_VERSION,
+      request_id: requestId,
+      status: 'ok',
+      action: {
+        type: 'click',
+        target: {
+          element_id: firstButton.id,
+          bbox: firstButton.bbox,
+          selector_hint: `[data-agent-id='${firstButton.id}']`,
+          text_hint: firstButton.text.slice(0, 50),
+        },
+        arguments: {},
+        confidence: 0.85,
+        requires_confirmation: firstButton.id === 'download-report',
+      },
+      next_observation: false,
+      explanation: `Local reasoner default: clicking "${firstButton.text.slice(0, 30)}"`,
+      server_metrics: {
+        queue_ms: 0,
+        inference_ms: 2,
+        total_server_ms: 2,
+        model: 'local-deterministic-reasoner',
+      },
+    };
+  }
+
+  return {
+    protocol_version: PROTOCOL_VERSION,
+    request_id: requestId,
+    status: 'ok',
+    action: {
+      type: 'observe',
+      target: {
+        element_id: 'none',
+        bbox: { x: 0, y: 0, w: 0, h: 0 },
+        selector_hint: '',
+        text_hint: '',
+      },
+      arguments: {},
+      confidence: 1.0,
+      requires_confirmation: false,
+    },
+    next_observation: false,
+    explanation: 'No actionable elements found. Observing.',
+    server_metrics: {
+      queue_ms: 0,
+      inference_ms: 1,
+      total_server_ms: 1,
+      model: 'local-deterministic-reasoner',
+    },
+  };
+}
+
+// ─── Page Scanner & Privacy HUD Flow ───
+
+async function handleScanPage(): Promise<PrivacyHUDState> {
+  const tabs = await api.tabs.query({ active: true, currentWindow: true });
+  const activeTab = tabs[0] || (await api.tabs.query({ active: true }))[0];
+
+  if (!activeTab?.id) throw new Error('No active browser tab found');
+
+  const url = activeTab.url || '';
+  if (url.startsWith('chrome://') || url.startsWith('chrome-extension://') || url.startsWith('edge://') || url.startsWith('about:')) {
+    throw new Error(`Cannot inspect internal browser page (${url}). Switch to a standard webpage.`);
+  }
+
+  const domResult = await requestDOMExtraction(activeTab.id);
+
+  const sanitizeResult = sanitizeBeforeSend({
+    dom: domResult.dom_context,
+    screenshot: {
+      base64: '',
+      info: {
+        media_type: 'image/png',
+        width: domResult.viewport?.width || 1280,
+        height: domResult.viewport?.height || 720,
+        quality: 65,
+        sha256: '0'.repeat(64),
+      },
+      capture_ms: 0,
+    },
+    task: { goal: 'scan active page', allowed_actions: ['click'], max_steps: 1 },
+    viewport: domResult.viewport,
+    requestId: generateRequestId(),
+    config,
+  });
+
+  const counts: Record<string, number> = {};
+  for (const r of sanitizeResult.redactions) {
+    counts[r.category] = (counts[r.category] || 0) + 1;
+  }
+
+  const hudState: PrivacyHUDState = {
+    firewall_status: sanitizeResult.verified ? 'PASS' : 'BLOCKED',
+    reasoner_mode: config.mock_mode ? 'Local deterministic reasoner' : 'Remote server (sanitized payload)',
+    sensitive_counts: counts,
+    total_sensitive: sanitizeResult.redactions.length,
+    raw_dom_values_sent: 'NO',
+    raw_screenshot_pixels_sent: 'NO',
+    cookies_storage_passwords_sent: 'NO',
+    retained_elements: domResult.retained_count ?? domResult.dom_context.elements.length,
+    dropped_elements: domResult.dropped_count ?? 0,
+    total_elements_scanned: domResult.total_scanned ?? domResult.dom_context.elements.length,
+    last_scan_ms: Math.round(sanitizeResult.detection_ms + sanitizeResult.redaction_ms),
+  };
+
+  lastHUDState = hudState;
+
+  api.runtime.sendMessage({
+    type: 'PRIVACY_HUD_UPDATE',
+    payload: hudState,
+    timestamp_ms: Date.now(),
+  }).catch(() => {});
+
+  addAuditEntry({
+    id: crypto.randomUUID(),
+    timestamp_ms: Date.now(),
+    request_id: crypto.randomUUID(),
+    action_type: 'observe',
+    target_element_id: 'page_scan',
+    confidence: 1.0,
+    result: 'executed',
+    risk_level: 'LOW',
+  });
+
+  return hudState;
+}
+
+// ─── Confirmation Request ───
+
+async function requestApproval(
+  action: ActionCommand,
+  riskLevel: RiskLevel,
+  reason: string,
+  binding?: ApprovalBinding
+): Promise<boolean> {
+  const approvalPayload = {
+    action,
+    action_type: action.type,
+    risk_level: riskLevel,
+    reason,
+    target_label: action.target.text_hint || action.target.element_id,
+    command_id: binding?.commandId,
+    target_fingerprint: binding?.targetFingerprint,
+    trusted_session_token: binding?.trustedSessionToken,
+  };
+  pendingApproval = approvalPayload;
+
+  return new Promise((resolve) => {
+    let finished = false;
+
+    const cleanup = () => {
+      finished = true;
+      pendingApproval = null;
+      api.runtime.onMessage.removeListener(listener);
+    };
+
+    const listener = (message: any) => {
+      if (message.type === 'TASK_STOP') {
+        cleanup();
+        if (binding) transitionApprovalState(binding, { type: 'TIMEOUT' });
+        resolve(false);
+        return;
+      }
+      if (message.type === 'CONFIRMATION_RESPONSE') {
+        cleanup();
+        const payload = message.payload as any;
+        if (binding) {
+          const transResult = transitionApprovalState(binding, {
+            type: 'SUBMIT_APPROVAL',
+            message: {
+              commandId: payload?.command_id || binding.commandId,
+              targetFingerprint: payload?.target_fingerprint || binding.targetFingerprint,
+              tabId: binding.tabId,
+              confirmed: !!payload?.confirmed,
+              trustedSessionToken: payload?.trusted_session_token || binding.trustedSessionToken,
+            },
+          });
+          resolve(transResult.success && transResult.nextState === 'APPROVED');
+        } else {
+          resolve(!!payload?.confirmed);
+        }
+      }
+    };
+
+    api.runtime.onMessage.addListener(listener);
+
+    api.runtime.sendMessage({
+      type: 'CONFIRMATION_REQUEST',
+      payload: approvalPayload,
+      timestamp_ms: Date.now(),
+    }).catch(() => {
+      log('Confirmation broadcast dispatched (waiting for user approval)');
+    });
+
+    setTimeout(() => {
+      if (!finished) {
+        cleanup();
+        if (binding) transitionApprovalState(binding, { type: 'TIMEOUT' });
+        resolve(false);
+      }
+    }, 60_000);
+  });
+}
+
+// ─── Server Transport / Local Reasoner Dispatch ───
+
+async function dispatchReasoning(
+  request: AgentRequest,
+  task: TaskSpec
+): Promise<AgentResponse> {
+  if (config.mock_mode) {
+    await new Promise(resolve => setTimeout(resolve, 30));
+    return localDeterministicReasoner(task.goal, request.dom_context.elements, request.request_id);
+  }
+
+  const response = await fetch(config.server_endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Server returned ${response.status}: ${response.statusText}`);
+  }
+
+  return await response.json();
+}
+
+// ─── Main Agent Loop ───
+
+async function runAgentLoop(task: TaskSpec): Promise<void> {
+  if (isRunning) {
+    log('Agent loop already running');
+    return;
+  }
+
+  isRunning = true;
+  shouldStop = false;
+  stepCount = 0;
+
+  try {
+    await loadConfig();
+
+    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) throw new Error('No active browser tab found');
+    const url = tab.url || '';
+    if (url.startsWith('chrome://') || url.startsWith('chrome-extension://') || url.startsWith('edge://') || url.startsWith('about:')) {
+      throw new Error(`Cannot run agent on internal page (${url}). Switch to a regular website.`);
+    }
+    const tabId = tab.id;
+
+    let continueLoop = true;
+
+    while (continueLoop && !shouldStop && stepCount < task.max_steps) {
+      stepCount++;
+      const requestId = generateRequestId();
+      currentRequestId = requestId;
+
+      log(`Step ${stepCount}/${task.max_steps}: ${requestId}`);
+
+      api.runtime.sendMessage({
+        type: 'TASK_STATUS',
+        payload: { step: stepCount, max_steps: task.max_steps, status: 'capturing', request_id: requestId },
+        timestamp_ms: Date.now(),
+      }).catch(() => {});
+
+      const screenshotResult = await captureScreenshot();
+      const domResult = await requestDOMExtraction(tabId);
+
+      const sanitizeResult = sanitizeBeforeSend({
+        dom: domResult.dom_context,
+        screenshot: screenshotResult,
+        task,
+        viewport: domResult.viewport,
+        requestId,
+        config,
+      });
+
+      const counts: Record<string, number> = {};
+      for (const r of sanitizeResult.redactions) {
+        counts[r.category] = (counts[r.category] || 0) + 1;
+      }
+      const currentHUD: PrivacyHUDState = {
+        firewall_status: sanitizeResult.verified ? 'PASS' : 'BLOCKED',
+        reasoner_mode: config.mock_mode ? 'Local deterministic reasoner' : 'Remote server (sanitized payload)',
+        sensitive_counts: counts,
+        total_sensitive: sanitizeResult.redactions.length,
+        raw_dom_values_sent: 'NO',
+        raw_screenshot_pixels_sent: 'NO',
+        cookies_storage_passwords_sent: 'NO',
+        retained_elements: domResult.retained_count ?? domResult.dom_context.elements.length,
+        dropped_elements: domResult.dropped_count ?? 0,
+        total_elements_scanned: domResult.total_scanned ?? domResult.dom_context.elements.length,
+        last_scan_ms: Math.round(sanitizeResult.detection_ms + sanitizeResult.redaction_ms),
+      };
+      lastHUDState = currentHUD;
+
+      api.runtime.sendMessage({
+        type: 'PRIVACY_HUD_UPDATE',
+        payload: currentHUD,
+        timestamp_ms: Date.now(),
+      }).catch(() => {});
+
+      if (!sanitizeResult.verified) {
+        const failedReasons = sanitizeResult.verification?.checks
+          ?.filter(c => !c.passed)
+          ?.map(c => `${c.name}: ${c.detail || 'failed'}`)
+          ?.join('; ') || 'secret exposure blocked';
+        log(`Privacy verification FAILED: ${failedReasons}`);
+        addAuditEntry({
+          id: crypto.randomUUID(),
+          timestamp_ms: Date.now(),
+          request_id: requestId,
+          action_type: 'observe',
+          target_element_id: '',
+          confidence: 0,
+          result: 'rejected',
+          risk_level: 'HIGH',
+          error_message: `Privacy verification failed: ${failedReasons}`,
+        });
+        throw new Error(`Privacy verification failed: ${failedReasons}`);
+      }
+
+      const budgeted = rankAndBudgetElements(
+        sanitizeResult.payload.dom_context.elements,
+        sanitizeResult.payload.dom_context.page_title,
+        {
+          maxElements: config.max_elements || 40,
+          maxPayloadBytes: 32 * 1024,
+          taskGoal: task.goal,
+          preserveTargetIds: ['download-report'],
+        }
+      );
+
+      if (budgeted.status === 'target_context_unavailable') {
+        log(`Payload budget failed closed: ${budgeted.error}`);
+        addAuditEntry({
+          id: crypto.randomUUID(),
+          timestamp_ms: Date.now(),
+          request_id: requestId,
+          action_type: 'observe',
+          target_element_id: '',
+          confidence: 0,
+          result: 'rejected',
+          risk_level: 'HIGH',
+          error_message: budgeted.error || 'Target context unavailable due to payload budget',
+        });
+        throw new Error(budgeted.error || 'Target context unavailable');
+      }
+
+      sanitizeResult.payload.dom_context = budgeted.context;
+      sanitizeResult.payload.payload_budget = {
+        context_truncated: budgeted.context_truncated,
+        original_element_count: budgeted.original_element_count,
+        retained_element_count: budgeted.retained_element_count,
+        dropped_element_count: budgeted.dropped_element_count,
+        serialized_payload_bytes: budgeted.serialized_payload_bytes,
+        max_payload_bytes: budgeted.max_payload_bytes,
+      };
+
+      const agentRequest: AgentRequest = sanitizeResult.payload;
+
+      if (shouldStop) break;
+
+      api.runtime.sendMessage({
+        type: 'TASK_STATUS',
+        payload: { step: stepCount, max_steps: task.max_steps, status: 'sending', request_id: requestId },
+        timestamp_ms: Date.now(),
+      }).catch(() => {});
+
+      let response: AgentResponse;
+      try {
+        response = await dispatchReasoning(agentRequest, task);
+      } catch (err) {
+        addAuditEntry({
+          id: crypto.randomUUID(),
+          timestamp_ms: Date.now(),
+          request_id: requestId,
+          action_type: 'observe',
+          target_element_id: '',
+          confidence: 0,
+          result: 'error',
+          error_message: err instanceof Error ? err.message : String(err),
+        });
+        continueLoop = false;
+        break;
+      }
+
+      const validation = validateAgentResponse(response);
+      if (!validation.valid) {
+        log('Agent response invalid', validation.errors);
+        addAuditEntry({
+          id: crypto.randomUUID(),
+          timestamp_ms: Date.now(),
+          request_id: requestId,
+          action_type: response?.action?.type || 'observe',
+          target_element_id: response?.action?.target?.element_id || '',
+          confidence: response?.action?.confidence || 0,
+          result: 'rejected',
+          error_message: `Validation failed: ${validation.errors.join(', ')}`,
+        });
+        continueLoop = false;
+        break;
+      }
+
+      const action = response.action;
+
+      if (!isConfidenceSufficient(action, config)) {
+        log(`Low confidence: ${action.confidence} < ${config.confidence_threshold}`);
+        addAuditEntry({
+          id: crypto.randomUUID(),
+          timestamp_ms: Date.now(),
+          request_id: requestId,
+          action_type: action.type,
+          target_element_id: action.target.element_id,
+          confidence: action.confidence,
+          result: 'rejected',
+          risk_level: 'LOW',
+          error_message: `Confidence ${action.confidence} below threshold ${config.confidence_threshold}`,
+        });
+        continueLoop = false;
+        break;
+      }
+
+      const policyResult = evaluateLocalPolicy(action);
+      const riskLevel = policyResult.riskLevel;
+
+      if (policyResult.blocked) {
+        log(`Action BLOCKED by policy: ${policyResult.reason}`);
+        addAuditEntry({
+          id: crypto.randomUUID(),
+          timestamp_ms: Date.now(),
+          request_id: requestId,
+          action_type: action.type,
+          target_element_id: action.target.element_id,
+          confidence: action.confidence,
+          result: 'rejected',
+          risk_level: 'BLOCKED',
+          error_message: policyResult.reason,
+        });
+        continueLoop = false;
+        break;
+      }
+
+      if (policyResult.requiresApproval || action.requires_confirmation) {
+        log(`Approval required for ${action.type} (Risk: ${riskLevel})`);
+
+        api.runtime.sendMessage({
+          type: 'TASK_STATUS',
+          payload: { step: stepCount, max_steps: task.max_steps, status: 'awaiting_confirmation', request_id: requestId },
+          timestamp_ms: Date.now(),
+        }).catch(() => {});
+
+        const sessionToken = crypto.randomUUID();
+        const binding = createApprovalBinding({
+          commandId: requestId,
+          action,
+          riskLevel,
+          tabId,
+          trustedSessionToken: sessionToken,
+        });
+
+        const confirmed = await requestApproval(action, riskLevel, policyResult.reason, binding);
+
+        if (!confirmed || binding.state !== 'APPROVED') {
+          log('User cancelled or approval rejected');
+          addAuditEntry({
+            id: crypto.randomUUID(),
+            timestamp_ms: Date.now(),
+            request_id: requestId,
+            action_type: action.type,
+            target_element_id: action.target.element_id,
+            confidence: action.confidence,
+            result: 'rejected',
+            risk_level: riskLevel,
+            error_message: binding.reason || 'User cancelled action',
+          });
+          continueLoop = false;
+          break;
+        }
+
+        addAuditEntry({
+          id: crypto.randomUUID(),
+          timestamp_ms: Date.now(),
+          request_id: requestId,
+          action_type: action.type,
+          target_element_id: action.target.element_id,
+          confidence: action.confidence,
+          result: 'confirmed',
+          risk_level: riskLevel,
+        });
+      }
+
+      if (action.type === 'wait' || action.type === 'observe') {
+        addAuditEntry({
+          id: crypto.randomUUID(),
+          timestamp_ms: Date.now(),
+          request_id: requestId,
+          action_type: action.type,
+          target_element_id: '',
+          confidence: action.confidence,
+          result: 'executed',
+          risk_level: riskLevel,
+        });
+      } else {
+        api.runtime.sendMessage({
+          type: 'TASK_STATUS',
+          payload: { step: stepCount, max_steps: task.max_steps, status: 'executing', request_id: requestId },
+          timestamp_ms: Date.now(),
+        }).catch(() => {});
+
+        const execResult = await requestActionExecution(tabId, action);
+        if (execResult.success) {
+          log(`Action executed safely in ${execResult.execution_ms.toFixed(1)}ms`);
+          addAuditEntry({
+            id: crypto.randomUUID(),
+            timestamp_ms: Date.now(),
+            request_id: requestId,
+            action_type: action.type,
+            target_element_id: action.target.element_id,
+            confidence: action.confidence,
+            result: 'executed',
+            risk_level: riskLevel,
+          });
+        } else {
+          log(`Action execution rejected: ${execResult.error}`);
+          addAuditEntry({
+            id: crypto.randomUUID(),
+            timestamp_ms: Date.now(),
+            request_id: requestId,
+            action_type: action.type,
+            target_element_id: action.target.element_id,
+            confidence: action.confidence,
+            result: 'error',
+            risk_level: riskLevel,
+            error_message: execResult.error,
+          });
+          continueLoop = false;
+        }
+      }
+
+      continueLoop = continueLoop && response.next_observation;
+    }
+
+    log(`Agent loop complete. Steps: ${stepCount}`);
+    api.runtime.sendMessage({
+      type: 'TASK_STATUS',
+      payload: {
+        step: stepCount,
+        max_steps: task.max_steps,
+        status: shouldStop ? 'stopped' : 'complete',
+        request_id: currentRequestId,
+      },
+      timestamp_ms: Date.now(),
+    }).catch(() => {});
+  } catch (err) {
+    log('Agent loop error', err);
+    api.runtime.sendMessage({
+      type: 'TASK_STATUS',
+      payload: {
+        step: stepCount,
+        max_steps: task.max_steps,
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      },
+      timestamp_ms: Date.now(),
+    }).catch(() => {});
+  } finally {
+    isRunning = false;
+    shouldStop = false;
+    currentRequestId = null;
+  }
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+// PART 2: PRIVACY SHIELD STATE, BADGE & TAB TRACKING
+// ═══════════════════════════════════════════════════════════════
+
 interface TabStats {
   url: string;
   hostname: string;
@@ -13,14 +979,13 @@ interface TabStats {
   masking_active: boolean;
 }
 
-interface Settings {
+interface ShieldSettings {
   enabled: boolean;
   masking: boolean;
   categories: Record<string, boolean>;
   disabled_sites: string[];
 }
 
-// ─── State ───
 const tabStats = new Map<number, TabStats>();
 
 const DEFAULT_CATEGORIES: Record<string, boolean> = {
@@ -28,234 +993,323 @@ const DEFAULT_CATEGORIES: Record<string, boolean> = {
   password: true, name: true, address: true, date_of_birth: true, location: true,
 };
 
-let settings: Settings = {
+let shieldSettings: ShieldSettings = {
   enabled: true,
   masking: false,
   categories: { ...DEFAULT_CATEGORIES },
   disabled_sites: [],
 };
 
-// ─── Settings Persistence ───
-async function loadSettings(): Promise<void> {
+async function loadShieldSettings(): Promise<void> {
   try {
     const stored = await api.storage.local.get(['ps_enabled', 'ps_masking', 'ps_categories', 'ps_disabled_sites']);
-    settings.enabled = stored.ps_enabled ?? true;
-    settings.masking = stored.ps_masking ?? false;
-    settings.categories = stored.ps_categories ?? { ...DEFAULT_CATEGORIES };
-    settings.disabled_sites = stored.ps_disabled_sites ?? [];
+    shieldSettings.enabled = stored.ps_enabled ?? true;
+    shieldSettings.masking = stored.ps_masking ?? false;
+    shieldSettings.categories = stored.ps_categories ?? { ...DEFAULT_CATEGORIES };
+    shieldSettings.disabled_sites = stored.ps_disabled_sites ?? [];
   } catch {
-    console.log('[PrivacySight:BG] Using default settings');
+    log('Using default shield settings');
   }
 }
 
-async function saveSettings(): Promise<void> {
+async function saveShieldSettings(): Promise<void> {
+  if (!api?.storage?.local) return;
   await api.storage.local.set({
-    ps_enabled: settings.enabled,
-    ps_masking: settings.masking,
-    ps_categories: settings.categories,
-    ps_disabled_sites: settings.disabled_sites,
+    ps_enabled: shieldSettings.enabled,
+    ps_masking: shieldSettings.masking,
+    ps_categories: shieldSettings.categories,
+    ps_disabled_sites: shieldSettings.disabled_sites,
   });
 }
 
-// ─── Badge ───
 function updateBadge(tabId: number): void {
+  if (!api?.action?.setBadgeText) return;
   const stats = tabStats.get(tabId);
   const count = stats?.total || 0;
   const text = count > 0 ? String(count) : '';
 
   api.action.setBadgeText({ text, tabId }).catch(() => {});
   api.action.setBadgeBackgroundColor({ color: '#3b82f6', tabId }).catch(() => {});
-  api.action.setBadgeTextColor({ color: '#ffffff', tabId }).catch(() => {});
+  api.action.setBadgeTextColor?.({ color: '#ffffff', tabId })?.catch?.(() => {});
 }
 
-// ─── Notify Content Script ───
 async function notifyContentScript(tabId: number): Promise<void> {
   const stats = tabStats.get(tabId);
-  const hostname = stats?.hostname || '';
-  const siteDisabled = settings.disabled_sites.includes(hostname);
+  let hostname = stats?.hostname || '';
+  if (!hostname && api?.tabs?.get) {
+    try {
+      const tab = await api.tabs.get(tabId);
+      if (tab?.url) hostname = new URL(tab.url).hostname;
+    } catch {}
+  }
+  const siteDisabled = hostname ? shieldSettings.disabled_sites.includes(hostname) : false;
 
   api.tabs.sendMessage(tabId, {
-    type: 'SETTINGS_UPDATE',
+    type: 'SHIELD_SETTINGS_UPDATE',
     payload: {
-      enabled: settings.enabled && !siteDisabled,
-      masking: settings.masking,
-      categories: settings.categories,
+      enabled: shieldSettings.enabled && !siteDisabled,
+      masking: shieldSettings.masking,
+      categories: shieldSettings.categories,
     },
   }).catch(() => {});
 }
 
-// ─── Broadcast to popup/sidepanel ───
-function broadcastStatus(tabId: number): void {
-  const stats = tabStats.get(tabId);
-  const hostname = stats?.hostname || '';
-
-  api.runtime.sendMessage({
-    type: 'STATUS_UPDATE',
-    payload: {
-      url: stats?.url || '',
-      hostname,
-      enabled: settings.enabled && !settings.disabled_sites.includes(hostname),
-      masking: settings.masking,
-      counts: stats?.counts || {},
-      total: stats?.total || 0,
-      items: stats?.items || [],
-      categories: settings.categories,
-    },
-  }).catch(() => {});
-}
-
-// ─── Get Active Tab ───
-async function getActiveTabId(): Promise<number | null> {
+async function getActiveTab(): Promise<{ id: number; url: string; hostname: string } | null> {
   try {
     const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-    return tab?.id ?? null;
+    if (!tab?.id) return null;
+    let hostname = '';
+    try { if (tab.url) hostname = new URL(tab.url).hostname; } catch {}
+    return { id: tab.id, url: tab.url || '', hostname };
   } catch {
     return null;
   }
 }
 
-// ─── Message Handler ───
-api.runtime.onMessage.addListener(
-  (message: any, sender: any, sendResponse: (resp?: any) => void) => {
-    const tabId = sender.tab?.id;
+async function broadcastShieldStatus(tabId: number): Promise<void> {
+  const stats = tabStats.get(tabId);
+  let hostname = stats?.hostname || '';
+  let url = stats?.url || '';
+  if (!hostname && api?.tabs?.get) {
+    try {
+      const tab = await api.tabs.get(tabId);
+      url = tab?.url || '';
+      if (url) hostname = new URL(url).hostname;
+    } catch {}
+  }
 
-    switch (message.type) {
-      case 'SCAN_COMPLETE': {
-        if (!tabId) return;
-        const p = message.payload;
-        tabStats.set(tabId, {
-          url: p.url,
-          hostname: p.hostname,
-          counts: p.counts,
-          total: p.total,
-          items: p.items,
-          masking_active: p.masking_active,
-        });
-        updateBadge(tabId);
-        broadcastStatus(tabId);
-        return;
-      }
+  api.runtime.sendMessage({
+    type: 'STATUS_UPDATE',
+    payload: {
+      url,
+      hostname,
+      enabled: shieldSettings.enabled && !shieldSettings.disabled_sites.includes(hostname),
+      global_enabled: shieldSettings.enabled,
+      masking: shieldSettings.masking,
+      counts: stats?.counts || {},
+      total: stats?.total || 0,
+      items: stats?.items || [],
+      categories: shieldSettings.categories,
+    },
+  }).catch(() => {});
+}
 
-      case 'GET_STATUS': {
-        (async () => {
-          const activeId = await getActiveTabId();
-          if (!activeId) { sendResponse({}); return; }
-          const stats = tabStats.get(activeId);
-          const hostname = stats?.hostname || '';
-          sendResponse({
-            url: stats?.url || '',
-            hostname,
-            enabled: settings.enabled && !settings.disabled_sites.includes(hostname),
-            masking: settings.masking,
-            counts: stats?.counts || {},
-            total: stats?.total || 0,
-            items: stats?.items || [],
-            categories: settings.categories,
-          });
-        })();
-        return true; // async response
-      }
 
-      case 'GET_SETTINGS': {
-        const stats = tabId ? tabStats.get(tabId) : null;
-        const hostname = stats?.hostname || '';
-        const siteDisabled = settings.disabled_sites.includes(hostname);
-        sendResponse({
-          enabled: settings.enabled && !siteDisabled,
-          masking: settings.masking,
-          categories: settings.categories,
-        });
-        return;
-      }
+// ═══════════════════════════════════════════════════════════════
+// PART 3: UNIFIED MESSAGE ROUTER & LIFECYCLE
+// ═══════════════════════════════════════════════════════════════
 
-      case 'TOGGLE_SITE': {
-        const { hostname, enabled } = message.payload;
-        if (enabled) {
-          settings.disabled_sites = settings.disabled_sites.filter(h => h !== hostname);
-        } else {
-          if (!settings.disabled_sites.includes(hostname)) {
-            settings.disabled_sites.push(hostname);
-          }
+if (api?.runtime?.onMessage) {
+  api.runtime.onMessage.addListener(
+    (message: any, sender: any, sendResponse: (resp?: any) => void) => {
+      const tabId = sender.tab?.id;
+
+      switch (message.type) {
+        // ─── Built-in Agent Messages ───
+        case 'SCAN_PAGE': {
+          handleScanPage()
+            .then(hud => sendResponse({ ok: true, hud }))
+            .catch(err => sendResponse({ ok: false, error: err.message }));
+          return true;
         }
-        saveSettings();
-        // Notify all tabs with this hostname
-        (async () => {
-          const tabs = await api.tabs.query({});
-          for (const tab of tabs) {
-            if (tab.id) {
-              const ts = tabStats.get(tab.id);
-              if (ts?.hostname === hostname) {
-                notifyContentScript(tab.id);
+
+        case 'TASK_START': {
+          const task = message.payload as TaskSpec;
+          runAgentLoop(task).catch(err => log('Unhandled error in agent loop', err));
+          sendResponse({ ok: true });
+          return true;
+        }
+
+        case 'TASK_STOP': {
+          shouldStop = true;
+          sendResponse({ ok: true });
+          return true;
+        }
+
+        case 'AGENT_SETTINGS_UPDATE':
+        case 'SETTINGS_UPDATE': {
+          const updates = message.payload as Partial<ExtensionConfig>;
+          saveConfig(updates).then(() => sendResponse({ ok: true }));
+          return true;
+        }
+
+        case 'AUDIT_LOG_ENTRY': {
+          sendResponse({ entries: auditLog });
+          return true;
+        }
+
+        case 'GET_ACTIVE_TASK': {
+          sendResponse({
+            isRunning,
+            stepCount,
+            pendingApproval,
+            lastHUDState,
+            auditLog,
+          });
+          return true;
+        }
+
+        // ─── Privacy Shield Messages ───
+        case 'SCAN_COMPLETE': {
+          if (!tabId) return;
+          const p = message.payload;
+          tabStats.set(tabId, {
+            url: p.url,
+            hostname: p.hostname,
+            counts: p.counts,
+            total: p.total,
+            items: p.items,
+            masking_active: p.masking_active,
+          });
+          updateBadge(tabId);
+          broadcastShieldStatus(tabId);
+          return;
+        }
+
+        case 'GET_STATUS': {
+          (async () => {
+            const active = await getActiveTab();
+            if (!active) { sendResponse({}); return; }
+            const stats = tabStats.get(active.id);
+            const hostname = stats?.hostname || active.hostname || '';
+            const url = stats?.url || active.url || '';
+            sendResponse({
+              url,
+              hostname,
+              enabled: shieldSettings.enabled && !shieldSettings.disabled_sites.includes(hostname),
+              global_enabled: shieldSettings.enabled,
+              masking: shieldSettings.masking,
+              counts: stats?.counts || {},
+              total: stats?.total || 0,
+              items: stats?.items || [],
+              categories: shieldSettings.categories,
+            });
+          })();
+          return true;
+        }
+
+        case 'GET_SHIELD_SETTINGS':
+        case 'GET_SETTINGS': {
+          const stats = tabId ? tabStats.get(tabId) : null;
+          const hostname = stats?.hostname || message.payload?.hostname || '';
+          const siteDisabled = hostname ? shieldSettings.disabled_sites.includes(hostname) : false;
+          sendResponse({
+            enabled: shieldSettings.enabled && !siteDisabled,
+            masking: shieldSettings.masking,
+            categories: shieldSettings.categories,
+          });
+          return;
+        }
+
+        case 'TOGGLE_SITE': {
+          const { hostname, enabled } = message.payload;
+          if (!hostname) return;
+          if (enabled) {
+            shieldSettings.disabled_sites = shieldSettings.disabled_sites.filter(h => h !== hostname);
+          } else if (!shieldSettings.disabled_sites.includes(hostname)) {
+            shieldSettings.disabled_sites.push(hostname);
+          }
+          saveShieldSettings();
+          (async () => {
+            const tabs = await api.tabs.query({});
+            for (const tab of tabs) {
+              if (tab.id) {
+                const ts = tabStats.get(tab.id);
+                let tabHost = ts?.hostname || '';
+                if (!tabHost && tab.url) {
+                  try { tabHost = new URL(tab.url).hostname; } catch {}
+                }
+                if (tabHost === hostname) notifyContentScript(tab.id);
               }
             }
-          }
-          const activeId = await getActiveTabId();
-          if (activeId) broadcastStatus(activeId);
-        })();
-        return;
-      }
+            const active = await getActiveTab();
+            if (active) broadcastShieldStatus(active.id);
+          })();
+          return;
+        }
 
-      case 'TOGGLE_MASKING': {
-        settings.masking = message.payload.enabled;
-        saveSettings();
-        (async () => {
-          const tabs = await api.tabs.query({});
-          for (const tab of tabs) {
-            if (tab.id) notifyContentScript(tab.id);
-          }
-          const activeId = await getActiveTabId();
-          if (activeId) broadcastStatus(activeId);
-        })();
-        return;
-      }
+        case 'TOGGLE_SHIELD_GLOBAL': {
+          shieldSettings.enabled = !!message.payload?.enabled;
+          saveShieldSettings();
+          (async () => {
+            const tabs = await api.tabs.query({});
+            for (const tab of tabs) {
+              if (tab.id) notifyContentScript(tab.id);
+            }
+            const active = await getActiveTab();
+            if (active) broadcastShieldStatus(active.id);
+          })();
+          return;
+        }
 
-      case 'TOGGLE_CATEGORY': {
-        const { category, enabled } = message.payload;
-        settings.categories[category] = enabled;
-        saveSettings();
-        (async () => {
-          const tabs = await api.tabs.query({});
-          for (const tab of tabs) {
-            if (tab.id) notifyContentScript(tab.id);
-          }
-          const activeId = await getActiveTabId();
-          if (activeId) broadcastStatus(activeId);
-        })();
-        return;
+        case 'TOGGLE_MASKING': {
+          shieldSettings.masking = !!message.payload?.enabled;
+          saveShieldSettings();
+          (async () => {
+            const tabs = await api.tabs.query({});
+            for (const tab of tabs) {
+              if (tab.id) notifyContentScript(tab.id);
+            }
+            const active = await getActiveTab();
+            if (active) broadcastShieldStatus(active.id);
+          })();
+          return;
+        }
+
+        case 'TOGGLE_CATEGORY': {
+          const { category, enabled } = message.payload;
+          shieldSettings.categories[category] = enabled;
+          saveShieldSettings();
+          (async () => {
+            const tabs = await api.tabs.query({});
+            for (const tab of tabs) {
+              if (tab.id) notifyContentScript(tab.id);
+            }
+            const active = await getActiveTab();
+            if (active) broadcastShieldStatus(active.id);
+          })();
+          return;
+        }
+
+        default:
+          return false;
       }
     }
-  }
-);
+  );
+}
 
 // ─── Tab Lifecycle ───
-api.tabs.onActivated.addListener(async (info: any) => {
-  updateBadge(info.tabId);
-  broadcastStatus(info.tabId);
-});
 
-api.tabs.onUpdated.addListener((tabId: number, changeInfo: any) => {
-  if (changeInfo.status === 'complete') {
-    // Content script will scan and send SCAN_COMPLETE
-    updateBadge(tabId);
-  }
-  if (changeInfo.url) {
-    // Clear old stats on navigation
+if (api?.tabs) {
+  api.tabs.onActivated.addListener(async (info: any) => {
+    updateBadge(info.tabId);
+    broadcastShieldStatus(info.tabId);
+  });
+
+  api.tabs.onUpdated.addListener((tabId: number, changeInfo: any) => {
+    if (changeInfo.status === 'complete') {
+      updateBadge(tabId);
+    }
+    if (changeInfo.url) {
+      tabStats.delete(tabId);
+      updateBadge(tabId);
+    }
+  });
+
+  api.tabs.onRemoved.addListener((tabId: number) => {
     tabStats.delete(tabId);
-    updateBadge(tabId);
-  }
-});
+  });
+}
 
-api.tabs.onRemoved.addListener((tabId: number) => {
-  tabStats.delete(tabId);
-});
+if (api?.runtime?.onInstalled) {
+  api.runtime.onInstalled.addListener(async () => {
+    await saveShieldSettings();
+    log('Installed with default agent + shield settings');
+  });
+}
 
-// ─── Install ───
-api.runtime.onInstalled.addListener(async () => {
-  await saveSettings();
-  console.log('[PrivacySight:BG] Installed with default settings');
-});
-
-// ─── Init ───
-loadSettings().then(() => {
-  console.log('[PrivacySight:BG] Service worker ready');
-});
+if (api?.storage) {
+  Promise.all([loadConfig(), loadShieldSettings()]).then(() => {
+    log('Background service worker ready — built-in agent + privacy shield active');
+  });
+}

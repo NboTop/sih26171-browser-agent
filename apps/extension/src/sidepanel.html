@@ -3,403 +3,234 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>PrivacySight</title>
-  <style>
-    :root {
-      --bg-page: #0b0d14;
-      --bg-card: #11141c;
-      --bg-raised: #1a1e28;
-      --hairline: rgba(238, 240, 245, 0.08);
-      --text-primary: #eef0f5;
-      --text-secondary: #a3a9b8;
-      --text-muted: #7a8296;
-      --accent: #3b82f6;
-      --positive: #4cc38a;
-      --negative: #e5484d;
-      --warning: #e5a63b;
-      --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-      --mono: 'Cascadia Code', 'Consolas', 'SF Mono', ui-monospace, monospace;
-      --ease: cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body {
-      font-family: var(--font);
-      background: var(--bg-page);
-      color: var(--text-primary);
-      font-size: 13px;
-      line-height: 1.5;
-      min-height: 100vh;
-      -webkit-font-smoothing: antialiased;
-    }
-    .container { padding: 20px; max-width: 400px; }
-
-    /* Header */
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 24px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--hairline);
-    }
-    .header-left {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    .status-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--positive);
-      flex-shrink: 0;
-    }
-    .status-dot.off { background: var(--text-muted); }
-    .header h1 { font-size: 15px; font-weight: 500; line-height: 1; }
-    .header-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; font-family: var(--mono); }
-
-    .toggle {
-      position: relative;
-      width: 36px;
-      height: 20px;
-      appearance: none;
-      background: var(--bg-raised);
-      border-radius: 10px;
-      border: 1px solid var(--hairline);
-      cursor: pointer;
-      transition: background 150ms var(--ease);
-      flex-shrink: 0;
-    }
-    .toggle::after {
-      content: '';
-      position: absolute;
-      top: 2px;
-      left: 2px;
-      width: 14px;
-      height: 14px;
-      border-radius: 50%;
-      background: var(--text-muted);
-      transition: transform 150ms var(--ease), background 150ms var(--ease);
-    }
-    .toggle:checked { background: var(--accent); border-color: var(--accent); }
-    .toggle:checked::after { transform: translateX(16px); background: #ffffff; }
-
-    /* Shield summary */
-    .shield {
-      text-align: center;
-      padding: 20px 0;
-      border-bottom: 1px solid var(--hairline);
-      margin-bottom: 20px;
-    }
-    .shield-count {
-      font-family: var(--mono);
-      font-size: 40px;
-      font-weight: 500;
-      font-feature-settings: "tnum";
-      line-height: 1;
-    }
-    .shield-label { font-size: 12px; color: var(--text-muted); margin-top: 6px; }
-
-    /* Section titles */
-    .section-title {
-      font-size: 12px;
-      color: var(--text-muted);
-      margin-bottom: 8px;
-    }
-
-    /* Category grid */
-    .cat-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      margin-bottom: 20px;
-    }
-    .cat-card {
-      background: var(--bg-card);
-      border: 1px solid var(--hairline);
-      border-radius: 8px;
-      padding: 10px 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-    .cat-card-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .cat-name { font-size: 12px; color: var(--text-secondary); }
-    .cat-count { font-family: var(--mono); font-size: 18px; font-weight: 500; font-feature-settings: "tnum"; }
-    .toggle-sm {
-      width: 28px;
-      height: 16px;
-    }
-    .toggle-sm::after {
-      width: 10px;
-      height: 10px;
-      top: 2px;
-      left: 2px;
-    }
-    .toggle-sm:checked::after {
-      transform: translateX(12px);
-    }
-
-    /* Masking */
-    .masking-section {
-      background: var(--bg-card);
-      border: 1px solid var(--hairline);
-      border-radius: 8px;
-      padding: 12px;
-      margin-bottom: 20px;
-    }
-    .masking-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 4px;
-    }
-    .masking-hint {
-      font-size: 11px;
-      color: var(--text-muted);
-      line-height: 1.4;
-    }
-
-    /* Items list */
-    .items-section { margin-bottom: 20px; }
-    .items-list {
-      max-height: 280px;
-      overflow-y: auto;
-      background: var(--bg-card);
-      border: 1px solid var(--hairline);
-      border-radius: 8px;
-    }
-    .item-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 8px 12px;
-      border-bottom: 1px solid var(--hairline);
-    }
-    .item-row:last-child { border-bottom: none; }
-    .item-tag {
-      font-size: 10px;
-      font-family: var(--mono);
-      padding: 1px 6px;
-      border-radius: 4px;
-      background: var(--bg-raised);
-      color: var(--text-muted);
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .item-preview {
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--text-secondary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      flex: 1;
-    }
-    .item-field {
-      font-size: 10px;
-      color: var(--text-muted);
-      flex-shrink: 0;
-    }
-
-    /* Site section */
-    .site-section {
-      background: var(--bg-card);
-      border: 1px solid var(--hairline);
-      border-radius: 8px;
-      padding: 12px;
-      margin-bottom: 20px;
-    }
-    .site-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .site-hostname {
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--text-secondary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    /* Footer */
-    .footer {
-      text-align: center;
-      padding-top: 12px;
-      border-top: 1px solid var(--hairline);
-      font-size: 11px;
-      color: var(--text-muted);
-    }
-
-    .empty-hint {
-      text-align: center;
-      padding: 16px;
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-
-    /* Guide section */
-    .guide-section {
-      margin-bottom: 20px;
-    }
-    .guide-steps {
-      background: var(--bg-card);
-      border: 1px solid var(--hairline);
-      border-radius: 8px;
-      padding: 12px;
-      margin-bottom: 8px;
-    }
-    .guide-step {
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      padding: 6px 0;
-    }
-    .guide-step:not(:last-child) {
-      border-bottom: 1px solid var(--hairline);
-      padding-bottom: 8px;
-      margin-bottom: 2px;
-    }
-    .step-num {
-      width: 20px;
-      height: 20px;
-      border-radius: 50%;
-      background: var(--bg-raised);
-      color: var(--text-muted);
-      font-family: var(--mono);
-      font-size: 11px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      margin-top: 1px;
-    }
-    .step-text {
-      font-size: 12px;
-      color: var(--text-secondary);
-      line-height: 1.4;
-    }
-    .guide-detail {
-      background: var(--bg-card);
-      border: 1px solid var(--hairline);
-      border-radius: 8px;
-      padding: 8px 12px;
-    }
-    .guide-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 4px 0;
-    }
-    .guide-row:not(:last-child) {
-      border-bottom: 1px solid var(--hairline);
-    }
-    .guide-label {
-      font-size: 11px;
-      color: var(--text-muted);
-    }
-    .guide-status {
-      font-size: 10px;
-      font-family: var(--mono);
-      color: var(--positive);
-      padding: 1px 6px;
-      background: rgba(76, 195, 138, 0.1);
-      border-radius: 4px;
-    }
-  </style>
+  <title>PrivacySight — Dashboard</title>
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="container">
-    <header class="header">
-      <div class="header-left">
+  <div class="popup-container sidepanel-container">
+    <header class="popup-header">
+      <div class="logo-row">
         <span class="status-dot" id="sp-dot"></span>
         <div>
           <h1>PrivacySight</h1>
-          <div class="header-sub">Dashboard</div>
+          <div class="header-sub">On-Device Agent &amp; Privacy Shield</div>
         </div>
       </div>
-      <input type="checkbox" class="toggle" id="sp-toggle" checked>
+      <span class="version-badge" id="sp-reasoner-mode">Local reasoner</span>
     </header>
 
-    <div class="shield">
-      <div class="shield-count" id="sp-total">0</div>
-      <div class="shield-label">items shielded on this page</div>
+    <div class="mode-tabs" role="tablist">
+      <button class="mode-tab active" id="sp-tab-agent" role="tab" aria-selected="true">Built-in Agent</button>
+      <button class="mode-tab" id="sp-tab-shield" role="tab" aria-selected="false">
+        <span>External Agent Shield</span>
+        <span class="tab-count" id="sp-tab-badge">0</span>
+      </button>
     </div>
 
-    <div class="section-title">Categories</div>
-    <div class="cat-grid" id="sp-categories"></div>
+    <!-- Panel 1: Built-in Privacy Agent -->
+    <div id="sp-panel-agent">
+      <section class="scan-section">
+        <button id="sp-scan-btn" class="btn-scan">
+          <span>Scan Active Page</span>
+        </button>
+        <div id="sp-scan-meta" class="scan-meta">Ready to inspect DOM &amp; PII boundary</div>
+      </section>
 
-    <div class="masking-section">
-      <div class="masking-row">
-        <span class="cat-name">Shield from AI agents</span>
-        <input type="checkbox" class="toggle toggle-sm" id="sp-masking-toggle">
-      </div>
-      <div class="masking-hint">Masks DOM text, input values, visual content, accessibility tree, and clipboard — blocks all agent access paths</div>
+      <section class="privacy-hud-section" id="sp-privacy-hud" data-testid="privacy-hud">
+        <div class="hud-header">
+          <div class="hud-title-row">
+            <span class="hud-title">Privacy Firewall</span>
+            <span id="sp-firewall-status" class="badge-firewall badge-firewall-pass" data-testid="firewall-status">PASS</span>
+          </div>
+          <div class="hud-subtitle" id="sp-reasoner-label">Local deterministic reasoner — offline</div>
+        </div>
+
+        <div class="hud-guarantees-grid">
+          <div class="guarantee-tile">
+            <div class="guarantee-label">Raw DOM Values</div>
+            <div class="guarantee-val val-no" id="sp-hud-raw-dom">NO</div>
+          </div>
+          <div class="guarantee-tile">
+            <div class="guarantee-label">Raw Pixels Sent</div>
+            <div class="guarantee-val val-no" id="sp-hud-raw-pixels">NO</div>
+          </div>
+          <div class="guarantee-tile">
+            <div class="guarantee-label">Cookies/Secrets</div>
+            <div class="guarantee-val val-no" id="sp-hud-secrets">NO</div>
+          </div>
+        </div>
+
+        <div class="hud-counts-card">
+          <div class="hud-counts-title">Perception Filtering (Aria &amp; Visibility)</div>
+          <div class="counts-row">
+            <div class="count-item">
+              <span class="count-number" id="sp-retained-count">0</span>
+              <span class="count-caption">Retained</span>
+            </div>
+            <div class="count-item">
+              <span class="count-number count-dropped" id="sp-dropped-count">0</span>
+              <span class="count-caption">Dropped (Hidden)</span>
+            </div>
+            <div class="count-item">
+              <span class="count-number" id="sp-scanned-count">0</span>
+              <span class="count-caption">Total Scanned</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-sensitive-card">
+          <div class="hud-sensitive-header">
+            <span>Sensitive Items Detected Locally</span>
+            <span class="sensitive-total" id="sp-sensitive-total">0 items</span>
+          </div>
+          <div class="sensitive-tags-container" id="sp-sensitive-tags">
+            <span class="empty-sensitive-hint">Click Scan Active Page to analyze</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="task-section">
+        <label for="sp-task-goal">Agent Task Input</label>
+        <textarea id="sp-task-goal" rows="2" placeholder="e.g. Click Download Report button">Click Download Report</textarea>
+
+        <div class="task-btn-row">
+          <button id="sp-run-btn" class="btn-primary" data-testid="sp-run-btn">Run Task</button>
+          <button id="sp-stop-btn" class="btn-danger" disabled>Stop</button>
+        </div>
+      </section>
+
+      <section class="status-section" id="sp-status-section" style="display:none;">
+        <div class="status-bar">
+          <span id="sp-status-text">Idle</span>
+          <span id="sp-step-counter" class="step-badge">1/1</span>
+        </div>
+        <div class="progress-bar">
+          <div class="progress-fill" id="sp-progress-fill" style="width:0%"></div>
+        </div>
+      </section>
+
+      <section class="approval-section" id="sp-approval-section" style="display:none;" data-testid="sp-approval-section">
+        <div class="approval-card">
+          <div class="approval-header">
+            <div>
+              <div class="approval-title">High-Risk Action Approval Required</div>
+              <div class="approval-subtitle">Local policy requires human confirmation before execution</div>
+            </div>
+          </div>
+
+          <div class="approval-details-table">
+            <div class="detail-row">
+              <span class="detail-label">Action</span>
+              <span class="detail-val" id="sp-approval-action">click</span>
+            </div>
+            <div class="detail-row">
+              <span class="detail-label">Target</span>
+              <span class="detail-val highlight-target" id="sp-approval-target">Download Report</span>
+            </div>
+            <div class="detail-row">
+              <span class="detail-label">Risk Level</span>
+              <span class="badge-risk-high" id="sp-approval-risk">HIGH</span>
+            </div>
+            <div class="detail-row">
+              <span class="detail-label">Reason</span>
+              <span class="detail-val reason-text" id="sp-approval-reason">This action may create a file.</span>
+            </div>
+          </div>
+
+          <div class="approval-actions">
+            <button id="sp-approve-btn" class="btn-approve" data-testid="sp-approve-btn">Approve and execute</button>
+            <button id="sp-cancel-btn" class="btn-cancel" data-testid="sp-cancel-btn">Cancel</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="log-section">
+        <details open>
+          <summary>Audit Log (<span id="sp-log-count">0</span> events — no secrets stored)</summary>
+          <div id="sp-audit-log" class="audit-log" data-testid="sp-audit-log"></div>
+        </details>
+      </section>
     </div>
 
-    <div class="items-section">
-      <div class="section-title">Detected items</div>
-      <div class="items-list" id="sp-items-list">
-        <div class="empty-hint">Scan a page to see results</div>
+    <!-- Panel 2: External Agent Privacy Shield -->
+    <div id="sp-panel-shield" class="hidden">
+      <div class="shield-hero">
+        <div class="shield-count" id="sp-total">0</div>
+        <div class="shield-label">sensitive items detected on this page</div>
+      </div>
+
+      <div class="masking-card">
+        <div class="masking-row">
+          <span class="masking-label">Shield from external AI agents</span>
+          <input type="checkbox" class="toggle toggle-sm" id="sp-masking-toggle">
+        </div>
+        <div class="masking-hint">Masks DOM text nodes, applies visual overlays, obscures unfocused inputs via CSS, and redacts accessibility attributes and clipboard copies.</div>
+      </div>
+
+      <div class="section-title">Detection categories</div>
+      <div class="cat-grid" id="sp-categories"></div>
+
+      <div class="items-section">
+        <div class="section-title">Detected items</div>
+        <div class="items-list" id="sp-items-list">
+          <div class="empty-hint">Scan a page to see results</div>
+        </div>
+      </div>
+
+      <div class="site-section" id="sp-site-section">
+        <div class="site-row">
+          <span class="site-hostname" id="sp-hostname">-</span>
+          <input type="checkbox" class="toggle toggle-sm" id="sp-site-toggle" checked>
+        </div>
+      </div>
+
+      <div class="guide-section" id="sp-guide">
+        <div class="section-title">Using with your own AI agent</div>
+        <div class="guide-steps">
+          <div class="guide-step">
+            <span class="step-num">1</span>
+            <span class="step-text">Turn on <strong>Shield from external AI agents</strong> above</span>
+          </div>
+          <div class="guide-step">
+            <span class="step-num">2</span>
+            <span class="step-text">Open your AI agent extension in this same browser profile (Claude, Operator, Mariner, or extension agents)</span>
+          </div>
+          <div class="guide-step">
+            <span class="step-num">3</span>
+            <span class="step-text">PrivacySight masks detected PII in the DOM, overlays, attributes, and clipboard before extension scripts read the page</span>
+          </div>
+        </div>
+        <div class="guide-detail">
+          <div class="guide-row">
+            <span class="guide-label">DOM text nodes</span>
+            <span class="guide-status">masked</span>
+          </div>
+          <div class="guide-row">
+            <span class="guide-label">Visual overlays</span>
+            <span class="guide-status">masked</span>
+          </div>
+          <div class="guide-row">
+            <span class="guide-label">Input fields (CSS visual)</span>
+            <span class="guide-status">obscured</span>
+          </div>
+          <div class="guide-row">
+            <span class="guide-label">Accessibility attributes</span>
+            <span class="guide-status">masked</span>
+          </div>
+          <div class="guide-row">
+            <span class="guide-label">Clipboard (copy/cut)</span>
+            <span class="guide-status">redacted</span>
+          </div>
+        </div>
+        <div class="guide-note">Scope note: Extension shields operate in the active tab DOM and open shadow trees; CDP/OS-level automation and cross-origin iframes can bypass extension scripts.</div>
       </div>
     </div>
 
-    <div class="site-section" id="sp-site-section">
-      <div class="site-row">
-        <span class="site-hostname" id="sp-hostname">-</span>
-        <input type="checkbox" class="toggle toggle-sm" id="sp-site-toggle" checked>
-      </div>
-    </div>
-
-    <div class="guide-section" id="sp-guide">
-      <div class="section-title">How to use with your AI agent</div>
-      <div class="guide-steps">
-        <div class="guide-step">
-          <span class="step-num">1</span>
-          <span class="step-text">Enable PrivacySight and turn on the shield toggle above</span>
-        </div>
-        <div class="guide-step">
-          <span class="step-num">2</span>
-          <span class="step-text">Open your AI agent (Claude, Operator, Mariner, or any other)</span>
-        </div>
-        <div class="guide-step">
-          <span class="step-num">3</span>
-          <span class="step-text">Use your agent normally — PrivacySight masks your data before the agent can read it</span>
-        </div>
-      </div>
-      <div class="guide-detail">
-        <div class="guide-row">
-          <span class="guide-label">DOM readers</span>
-          <span class="guide-status">blocked</span>
-        </div>
-        <div class="guide-row">
-          <span class="guide-label">Screenshots</span>
-          <span class="guide-status">blocked</span>
-        </div>
-        <div class="guide-row">
-          <span class="guide-label">Accessibility tree</span>
-          <span class="guide-status">blocked</span>
-        </div>
-        <div class="guide-row">
-          <span class="guide-label">Clipboard</span>
-          <span class="guide-status">blocked</span>
-        </div>
-        <div class="guide-row">
-          <span class="guide-label">Input values</span>
-          <span class="guide-status">blocked</span>
-        </div>
-      </div>
-    </div>
-
-    <footer class="footer">
-      On-device detection. Zero data transmitted.
+    <footer class="popup-footer">
+      On-device processing. Zero data transmitted.
     </footer>
   </div>
+
   <script src="sidepanel.js"></script>
 </body>
 </html>
