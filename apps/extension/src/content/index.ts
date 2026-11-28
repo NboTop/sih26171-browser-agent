@@ -242,6 +242,7 @@ function extractDOM(maxElements: number = 200): {
         href_hint: hrefHint,
         aria_pressed: el.getAttribute('aria-pressed'),
         aria_checked: el.getAttribute('aria-checked'),
+        aria_haspopup: el.getAttribute('aria-haspopup'),
         player_control: isPlayerControl ? 'true' : null,
         player_role: playerRole,
       },

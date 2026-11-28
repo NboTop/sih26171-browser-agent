@@ -468,19 +468,36 @@ export function localDeterministicReasoner(
       }
     }
 
-    // 2. Check open player menu items (e.g. menuitemradio options like "Spanish", "Hindi", "Off" or menuitem "Audio track" / "Subtitles/CC")
+    // 2. Check open player menu items:
+    //    - Top-level menu entries ("Audio track", "Subtitles/CC") use role="menuitem" (often aria-haspopup="true")
+    //    - Submenu choices ("English", "Hindi", "Off") use role="menuitemradio" / "menuitemcheckbox"
     const menuItems = elements.filter(
       el => el.visible && !el.disabled && (el.role === 'menuitemradio' || el.role === 'menuitemcheckbox' || el.role === 'menuitem')
     );
 
     if (menuItems.length > 0 && !wantsJustSettings) {
-      // 2a. Look for target option/language first (e.g. "Hindi", "Spanish", "Off")
+      // 2a. Look for target language/option ONLY among radio/checkbox choices (never top-level "Subtitles/CC English" rows)
       if (targetOption) {
-        const optionEl = menuItems.find(el => {
-          const t = `${el.text} ${el.aria_label || ''}`.toLowerCase();
-          if (targetOption === 'off') return /\boff\b/.test(t);
-          return t.includes(targetOption);
-        });
+        const optionChoices = menuItems.filter(
+          el =>
+            (el.role === 'menuitemradio' || el.role === 'menuitemcheckbox') &&
+            el.attributes?.aria_haspopup !== 'true'
+        );
+        // Prefer exact / non-auto-generated match first
+        const findMatchingOption = (pool: DOMElement[]) => {
+          const exact = pool.find(el => {
+            const t = `${el.text} ${el.aria_label || ''}`.toLowerCase().trim();
+            if (targetOption === 'off') return t === 'off';
+            return t === targetOption || (t.includes(targetOption) && !t.includes('auto-generated') && !t.includes('auto-translate'));
+          });
+          if (exact) return exact;
+          return pool.find(el => {
+            const t = `${el.text} ${el.aria_label || ''}`.toLowerCase();
+            if (targetOption === 'off') return /\boff\b/.test(t);
+            return t.includes(targetOption);
+          });
+        };
+        const optionEl = findMatchingOption(optionChoices);
         if (optionEl) {
           return {
             protocol_version: PROTOCOL_VERSION,
@@ -506,10 +523,11 @@ export function localDeterministicReasoner(
       }
 
       // 2b. Click submenu row ("Audio track" or "Subtitles/CC") and observe submenu on next step
-      const submenuEl = menuItems.find(el => {
+      const topMenuRows = menuItems.filter(el => el.role === 'menuitem');
+      const submenuEl = topMenuRows.find(el => {
         const t = `${el.text} ${el.aria_label || ''}`.toLowerCase();
         if (wantsAudio && t.includes('audio')) return true;
-        if (wantsSubtitles && (t.includes('subtitle') || t.includes('caption') || t.includes('cc'))) return true;
+        if (wantsSubtitles && (t.includes('subtitle') || t.includes('caption') || /\bcc\b/.test(t))) return true;
         return false;
       });
       if (submenuEl) {
@@ -532,6 +550,25 @@ export function localDeterministicReasoner(
           next_observation: Boolean(targetOption) || hasMoreSteps,
           explanation: `Local reasoner opened player menu "${(submenuEl.text || submenuEl.aria_label || submenuEl.id).slice(0, 40)}".`,
           server_metrics: { queue_ms: 0, inference_ms: 2, total_server_ms: 2, model: 'local-deterministic-reasoner' },
+        };
+      }
+
+      // 2c. If Settings menu is already open but requested submenu (e.g. Audio track on a single-track video) does not exist, stop safely
+      if (topMenuRows.length > 0 && (wantsAudio || wantsSubtitles)) {
+        return {
+          protocol_version: PROTOCOL_VERSION,
+          request_id: requestId,
+          status: 'ok',
+          action: {
+            type: 'observe',
+            target: { element_id: topMenuRows[0].id, bbox: topMenuRows[0].bbox, selector_hint: '', text_hint: 'Option unavailable' },
+            arguments: {},
+            confidence: 1.0,
+            requires_confirmation: false,
+          },
+          next_observation: false,
+          explanation: `Requested ${wantsAudio ? 'Audio track' : 'Subtitles/CC'} menu is not available on this video.`,
+          server_metrics: { queue_ms: 0, inference_ms: 1, total_server_ms: 1, model: 'local-deterministic-reasoner' },
         };
       }
     }

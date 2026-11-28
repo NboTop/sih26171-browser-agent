@@ -366,5 +366,39 @@ describe('Built-in Agent Website Navigation & Reasoner', () => {
     const step3 = localDeterministicReasoner('change audio track to Hindi', audioSubmenuElements, 'req-a3', 2);
     expect(step3.action.target.element_id).toBe('lang-hindi');
     expect(step3.next_observation).toBe(false);
+
+    // 4. Regression: when top-level Settings shows "Subtitles/CC English", "change audio track to english" MUST open Audio track (not click Subtitles/CC)
+    const collidingMenuElements: DOMElement[] = [
+      ...watchElements,
+      {
+        id: 'menu-subtitles',
+        tag: 'div',
+        role: 'menuitem',
+        text: 'Subtitles/CC English',
+        aria_label: 'Subtitles/CC',
+        input_type: null,
+        value_state: 'empty',
+        disabled: false,
+        visible: true,
+        bbox: { x: 0.7, y: 0.5, w: 0.15, h: 0.04 },
+        attributes: { autocomplete: null, data_agent_id: 'menu-subtitles', player_control: 'true', aria_haspopup: 'true' },
+      },
+      {
+        id: 'menu-audio',
+        tag: 'div',
+        role: 'menuitem',
+        text: 'Audio track Hindi',
+        aria_label: 'Audio track',
+        input_type: null,
+        value_state: 'empty',
+        disabled: false,
+        visible: true,
+        bbox: { x: 0.7, y: 0.55, w: 0.15, h: 0.04 },
+        attributes: { autocomplete: null, data_agent_id: 'menu-audio', player_control: 'true', aria_haspopup: 'true' },
+      },
+    ];
+    const audioStep = localDeterministicReasoner('change audio track to english', collidingMenuElements, 'req-a4', 1);
+    expect(audioStep.action.target.element_id).toBe('menu-audio');
+    expect(audioStep.next_observation).toBe(true);
   });
 });
