@@ -14,6 +14,70 @@ import { validateVerhoeff } from '@sih26171/privacy';
 
 const api = (globalThis as any).chrome || (globalThis as any).browser;
 
+// Clean up any prior PrivacySight content script listeners if re-injected on an existing tab
+if (typeof window !== 'undefined' && typeof (window as any).__privacySightCleanup === 'function') {
+  try { (window as any).__privacySightCleanup(); } catch {}
+}
+
+let contextInvalidated = false;
+
+function isExtensionContextValid(): boolean {
+  if (contextInvalidated) return false;
+  if (!api?.runtime) return true; // Unit-test environment without browser extension runtime
+  try {
+    return Boolean(api.runtime.id);
+  } catch {
+    contextInvalidated = true;
+    return false;
+  }
+}
+
+function cleanupContentScript(): void {
+  contextInvalidated = true;
+  if (shieldScanTimeout) {
+    clearTimeout(shieldScanTimeout);
+    shieldScanTimeout = null;
+  }
+  try { shieldObserver.disconnect(); } catch {}
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('copy', clipboardHandler, true);
+    document.removeEventListener('cut', clipboardHandler, true);
+    document.removeEventListener('change', inputChangeHandler, true);
+  }
+  try { removeAllMasking(); } catch {}
+}
+
+function safeSendMessage(message: any, callback?: (response: any) => void): void {
+  if (!isExtensionContextValid()) {
+    cleanupContentScript();
+    return;
+  }
+  if (!api?.runtime?.sendMessage) return;
+  try {
+    if (callback) {
+      api.runtime.sendMessage(message, (resp: any) => {
+        try {
+          if (!isExtensionContextValid()) {
+            cleanupContentScript();
+            return;
+          }
+          if (api.runtime.lastError) return;
+          callback(resp);
+        } catch {
+          cleanupContentScript();
+        }
+      });
+    } else {
+      const maybePromise = api.runtime.sendMessage(message);
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {});
+      }
+    }
+  } catch {
+    cleanupContentScript();
+  }
+}
+
 // ═══════════════════════════════════════════════════════════════
 // PART 1: AGENT — DOM Extraction & Action Execution
 // ═══════════════════════════════════════════════════════════════
@@ -245,7 +309,11 @@ function executeType(target: HTMLElement, text: string, pressEnter: boolean = fa
       target instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype, 'value'
     )?.set;
     nativeInputValueSetter?.call(target, text);
-    target.dispatchEvent(new Event('input', { bubbles: true }));
+    try {
+      target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    } catch {
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     target.dispatchEvent(new Event('change', { bubbles: true }));
     if (pressEnter) {
       const eventInit: KeyboardEventInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
@@ -868,13 +936,17 @@ function removeAllMasking(): void {
 }
 
 function runShieldScan(): void {
+  if (!isExtensionContextValid()) {
+    cleanupContentScript();
+    return;
+  }
   if (!shieldSettings.enabled) {
     removeAllMasking();
     shieldFindings = [];
-    api?.runtime?.sendMessage?.({
+    safeSendMessage({
       type: 'SCAN_COMPLETE',
       payload: { url: window.location.href, hostname: window.location.hostname, counts: {}, total: 0, items: [], masking_active: false },
-    })?.catch?.(() => {});
+    });
     return;
   }
 
@@ -889,21 +961,35 @@ function runShieldScan(): void {
 
   const items = shieldFindings.slice(0, 100).map(f => ({ category: f.category, masked_preview: f.maskedValue, field: f.field }));
 
-  api?.runtime?.sendMessage?.({
+  safeSendMessage({
     type: 'SCAN_COMPLETE',
     payload: { url: window.location.href, hostname: window.location.hostname, counts, total, items, masking_active: shieldSettings.masking },
-  })?.catch?.(() => {});
+  });
 }
 
 // ─── Mutation & Input Observers for Shield ───
 
 let shieldScanTimeout: ReturnType<typeof setTimeout> | null = null;
 function debouncedShieldScan(): void {
+  if (!isExtensionContextValid()) {
+    cleanupContentScript();
+    return;
+  }
   if (shieldScanTimeout) clearTimeout(shieldScanTimeout);
   shieldScanTimeout = setTimeout(() => runShieldScan(), 400);
 }
 
+function inputChangeHandler(e: Event): void {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+    debouncedShieldScan();
+  }
+}
+
 const shieldObserver = new MutationObserver((mutations) => {
+  if (!isExtensionContextValid()) {
+    cleanupContentScript();
+    return;
+  }
   let shouldRescan = false;
   for (const m of mutations) {
     if (m.type === 'childList' && m.addedNodes.length > 0) {
@@ -928,9 +1014,9 @@ const shieldObserver = new MutationObserver((mutations) => {
 // MESSAGE HANDLER — Routes messages for both agent and shield
 // ═══════════════════════════════════════════════════════════════
 
-if (api?.runtime?.onMessage) {
-  api.runtime.onMessage.addListener(
-    (message: any, _sender: any, sendResponse: (resp: any) => void) => {
+if (isExtensionContextValid() && api?.runtime?.onMessage) {
+  const runtimeMessageListener = (message: any, _sender: any, sendResponse: (resp: any) => void) => {
+      if (!isExtensionContextValid()) return false;
       switch (message.type) {
         // ─── Agent messages ───
         case 'CAPTURE_REQUEST':
@@ -967,10 +1053,10 @@ if (api?.runtime?.onMessage) {
           if (!shieldSettings.enabled) {
             removeAllMasking();
             shieldFindings = [];
-            api?.runtime?.sendMessage?.({
+            safeSendMessage({
               type: 'SCAN_COMPLETE',
               payload: { url: window.location.href, hostname: window.location.hostname, counts: {}, total: 0, items: [], masking_active: false },
-            })?.catch?.(() => {});
+            });
           } else {
             runShieldScan();
           }
@@ -996,15 +1082,22 @@ if (api?.runtime?.onMessage) {
         default:
           return false;
       }
-    }
-  );
+  };
+  api.runtime.onMessage.addListener(runtimeMessageListener);
+  if (typeof window !== 'undefined') {
+    (window as any).__privacySightCleanup = () => {
+      cleanupContentScript();
+      try { api.runtime.onMessage.removeListener(runtimeMessageListener); } catch {}
+    };
+  }
 }
 
 // ─── Init ───
 
 function init(): void {
-  api?.runtime?.sendMessage?.({ type: 'GET_SHIELD_SETTINGS', payload: { hostname: window.location.hostname } }, (response: any) => {
-    if (api.runtime.lastError) return;
+  if (!isExtensionContextValid()) return;
+  safeSendMessage({ type: 'GET_SHIELD_SETTINGS', payload: { hostname: window.location.hostname } }, (response: any) => {
+    if (!isExtensionContextValid()) return;
     if (response) {
       shieldSettings.enabled = response.enabled ?? true;
       shieldSettings.masking = response.masking ?? false;
@@ -1019,11 +1112,7 @@ function init(): void {
     }
     document.addEventListener('copy', clipboardHandler, true);
     document.addEventListener('cut', clipboardHandler, true);
-    document.addEventListener('change', (e) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
-        debouncedShieldScan();
-      }
-    }, true);
+    document.addEventListener('change', inputChangeHandler, true);
   });
 }
 

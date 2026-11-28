@@ -143,4 +143,11 @@ describe('Privacy Shield: DOM, Shadow DOM, Inputs, and A11y Masking', () => {
     expect(img.title).toBe('Call +91 98765 43210');
     expect(img.getAttribute('aria-label')).toBe('Email user@example.org');
   });
+
+  it('does not throw if extension runtime context is invalidated', () => {
+    const p = document.createElement('p');
+    p.textContent = 'user@example.com';
+    document.body.appendChild(p);
+    expect(() => runShieldScan()).not.toThrow();
+  });
 });

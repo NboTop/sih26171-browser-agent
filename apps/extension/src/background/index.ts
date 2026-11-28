@@ -150,7 +150,54 @@ async function captureScreenshot(): Promise<{
   }
 }
 
-// ─── DOM Extraction & Action Execution (via content script) ───
+// ─── DOM Extraction & Action Execution (via content script, with auto-inject fallback) ───
+
+async function injectContentScript(tabId: number): Promise<boolean> {
+  if (!api?.scripting?.executeScript) return false;
+  try {
+    await api.scripting.executeScript({
+      target: { tabId },
+      files: ['content.js'],
+    });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    return true;
+  } catch (err) {
+    log('Could not auto-inject content.js', err);
+    return false;
+  }
+}
+
+async function sendTabMessageWithAutoInject(tabId: number, msg: any, timeoutMs: number): Promise<any> {
+  const attempt = () =>
+    new Promise((resolve, reject) => {
+      const timeout = setTimeout(
+        () => reject(new Error(`Tab communication timed out after ${timeoutMs / 1000}s.`)),
+        timeoutMs
+      );
+      api.tabs.sendMessage(tabId, msg, (response: any) => {
+        clearTimeout(timeout);
+        if (api.runtime.lastError) {
+          reject(new Error(api.runtime.lastError.message || 'Unknown tab error'));
+          return;
+        }
+        resolve(response);
+      });
+    });
+
+  try {
+    return await attempt();
+  } catch (err: any) {
+    const rawMsg = err?.message || '';
+    if (rawMsg.includes('Receiving end does not exist') || rawMsg.includes('Extension context invalidated')) {
+      const injected = await injectContentScript(tabId);
+      if (injected) {
+        return await attempt();
+      }
+      throw new Error('Could not connect to page. Refresh the tab or check extension permissions for file:// URLs.');
+    }
+    throw err;
+  }
+}
 
 async function requestDOMExtraction(tabId: number): Promise<{
   dom_context: DOMContext;
@@ -160,65 +207,30 @@ async function requestDOMExtraction(tabId: number): Promise<{
   retained_count: number;
   dropped_count: number;
 }> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(
-      () => reject(new Error('DOM extraction timed out after 10s. Refresh the page and try again.')),
-      10_000
-    );
-
-    api.tabs.sendMessage(
-      tabId,
-      { type: 'SCAN_PAGE', payload: null, timestamp_ms: Date.now() },
-      (response: any) => {
-        clearTimeout(timeout);
-        if (api.runtime.lastError) {
-          const rawMsg = api.runtime.lastError.message || '';
-          if (rawMsg.includes('Receiving end does not exist')) {
-            reject(new Error('Could not connect to page. Refresh the tab or check extension permissions for file:// URLs.'));
-          } else {
-            reject(new Error(rawMsg));
-          }
-          return;
-        }
-        if (response && response.payload) {
-          resolve(response.payload);
-        } else {
-          reject(new Error('Empty response from content script'));
-        }
-      }
-    );
-  });
+  const response = await sendTabMessageWithAutoInject(
+    tabId,
+    { type: 'SCAN_PAGE', payload: null, timestamp_ms: Date.now() },
+    10_000
+  );
+  if (response && response.payload) {
+    return response.payload;
+  }
+  throw new Error('Empty response from content script');
 }
 
 async function requestActionExecution(
   tabId: number,
   action: ActionCommand
 ): Promise<{ success: boolean; error?: string; execution_ms: number }> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('Action execution timed out')), 15_000);
-
-    api.tabs.sendMessage(
-      tabId,
-      { type: 'EXECUTE_ACTION', payload: action, timestamp_ms: Date.now() },
-      (response: any) => {
-        clearTimeout(timeout);
-        if (api.runtime.lastError) {
-          const rawMsg = api.runtime.lastError.message || '';
-          if (rawMsg.includes('Receiving end does not exist')) {
-            reject(new Error('Could not connect to page. Refresh the tab and try again.'));
-          } else {
-            reject(new Error(rawMsg));
-          }
-          return;
-        }
-        if (response && response.payload) {
-          resolve(response.payload);
-        } else {
-          resolve({ success: false, error: 'Empty execution response', execution_ms: 0 });
-        }
-      }
-    );
-  });
+  const response = await sendTabMessageWithAutoInject(
+    tabId,
+    { type: 'EXECUTE_ACTION', payload: action, timestamp_ms: Date.now() },
+    15_000
+  );
+  if (response && response.payload) {
+    return response.payload;
+  }
+  return { success: false, error: 'Empty execution response', execution_ms: 0 };
 }
 
 export { classifyActionRisk };
@@ -324,65 +336,131 @@ export function localDeterministicReasoner(
     }
   }
 
-  for (const el of elements) {
-    if (!el.visible || el.disabled) continue;
-    const idLower = (el.id || '').toLowerCase();
-    const textLower = (el.text || '').toLowerCase();
-    const ariaLower = (el.aria_label || '').toLowerCase();
-    const matchesId = idLower && (goalLower.includes(idLower) || idLower.includes(goalLower) || goalLower.split(/\s+/).some(w => w.length > 2 && idLower.includes(w)));
-    const matchesText = textLower && goalLower.includes(textLower);
-    const matchesAria = ariaLower && goalLower.includes(ariaLower);
-
-    if (matchesId || matchesText || matchesAria) {
-      const isTextbox = el.role === 'textbox' || el.tag === 'input' || el.tag === 'textarea';
-      const isTypeGoal =
-        goalLower.includes('type') ||
-        goalLower.includes('enter') ||
-        goalLower.includes('write') ||
-        goalLower.includes('search') ||
-        goalLower.includes('find');
-      const actionType: ActionType = (isTextbox && isTypeGoal) ? 'type' : 'click';
-      const args: Record<string, unknown> = {};
-      if (actionType === 'type') {
-        const query = extractTextFromGoal(taskGoal);
-        args.text = query || 'Artificial Intelligence';
-        const isSearch =
-          goalLower.includes('search') ||
-          goalLower.includes('enter') ||
-          goalLower.includes('find') ||
-          el.input_type === 'search' ||
-          idLower.includes('search');
-        if (isSearch) args.press_enter = true;
-      }
-
+  // Scroll commands
+  if (/\bscroll\b/i.test(goalLower)) {
+    const isUp = /\bup\b|\btop\b/i.test(goalLower);
+    const isLeft = /\bleft\b/i.test(goalLower);
+    const isRight = /\bright\b/i.test(goalLower);
+    const deltaY = isUp ? -0.75 : (isLeft || isRight ? 0 : 0.75);
+    const deltaX = isLeft ? -0.5 : (isRight ? 0.5 : 0);
+    const targetEl = elements.find(el => el.visible) || elements[0];
+    if (targetEl) {
       return {
         protocol_version: PROTOCOL_VERSION,
         request_id: requestId,
         status: 'ok',
         action: {
-          type: actionType,
+          type: 'scroll',
           target: {
-            element_id: el.id,
-            bbox: el.bbox,
-            selector_hint: `[data-agent-id='${el.id}']`,
-            text_hint: el.text.slice(0, 50),
+            element_id: targetEl.id,
+            bbox: targetEl.bbox,
+            selector_hint: `[data-agent-id='${targetEl.id}']`,
+            text_hint: 'page scroll',
           },
-          arguments: args,
-          confidence: 0.95,
-          requires_confirmation: el.id === 'download-report',
+          arguments: { delta_x: deltaX, delta_y: deltaY },
+          confidence: 0.92,
+          requires_confirmation: false,
         },
         next_observation: false,
-        explanation: actionType === 'type'
-          ? `Local reasoner typed "${args.text}" into ${el.id}${args.press_enter ? ' and submitted search' : ''}.`
-          : `Local reasoner matched element "${el.text.slice(0, 30)}"`,
-        server_metrics: {
-          queue_ms: 0,
-          inference_ms: 2,
-          total_server_ms: 2,
-          model: 'local-deterministic-reasoner',
-        },
+        explanation: `Local reasoner scrolling page (${deltaX}, ${deltaY}).`,
+        server_metrics: { queue_ms: 0, inference_ms: 2, total_server_ms: 2, model: 'local-deterministic-reasoner' },
       };
     }
+  }
+
+  // Scored keyword matching across visible interactive elements (text, aria_label, placeholder, name, id)
+  const compactGoal = goalLower.replace(/\s+/g, '');
+  const goalWords = goalLower
+    .replace(/[^a-z0-9\s_-]/g, ' ')
+    .split(/\s+/)
+    .filter(w => w.length > 2 && !['the', 'and', 'for', 'into', 'with', 'click', 'press', 'tap', 'open', 'type', 'enter', 'write', 'button', 'link', 'field', 'input'].includes(w));
+
+  const isTypeGoal = /\b(?:type|enter|write|fill|input|search|find)\b/i.test(goalLower);
+
+  let bestEl: DOMElement | null = null;
+  let bestScore = 0;
+
+  for (const el of elements) {
+    if (!el.visible || el.disabled) continue;
+    const idLower = (el.id || '').toLowerCase();
+    const textLower = (el.text || '').toLowerCase();
+    const ariaLower = (el.aria_label || '').toLowerCase();
+    const nameLower = (el.attributes?.name || '').toLowerCase();
+    const placeholderLower = (el.attributes?.placeholder || '').toLowerCase();
+    const combined = `${idLower} ${textLower} ${ariaLower} ${nameLower} ${placeholderLower}`;
+    const compactCombined = combined.replace(/\s+/g, '');
+
+    let score = 0;
+    if (textLower && goalLower.includes(textLower)) score += 100;
+    if (ariaLower && goalLower.includes(ariaLower)) score += 90;
+    if (placeholderLower && goalLower.includes(placeholderLower)) score += 85;
+    if (nameLower && goalLower.includes(nameLower)) score += 80;
+    if (idLower && goalLower.includes(idLower)) score += 75;
+
+    for (const w of goalWords) {
+      if (textLower.includes(w)) score += 35;
+      if (ariaLower.includes(w)) score += 30;
+      if (placeholderLower.includes(w) || nameLower.includes(w)) score += 28;
+      if (idLower.includes(w)) score += 20;
+      if (compactCombined.includes(w)) score += 18;
+    }
+    if (compactGoal && textLower && compactGoal.includes(textLower.replace(/\s+/g, ''))) {
+      score += 50;
+    }
+
+    const isTextbox = el.role === 'textbox' || el.tag === 'input' || el.tag === 'textarea';
+    if (score > 0 && isTypeGoal && isTextbox) score += 25;
+    if (score > 0 && !isTypeGoal && (el.role === 'button' || el.tag === 'button' || el.tag === 'a')) score += 15;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestEl = el;
+    }
+  }
+
+  if (bestEl && bestScore > 0) {
+    const el = bestEl;
+    const isTextbox = el.role === 'textbox' || el.tag === 'input' || el.tag === 'textarea';
+    const actionType: ActionType = (isTextbox && isTypeGoal) ? 'type' : 'click';
+    const args: Record<string, unknown> = {};
+    if (actionType === 'type') {
+      const query = extractTextFromGoal(taskGoal);
+      args.text = query || 'Artificial Intelligence';
+      const isSearch =
+        goalLower.includes('search') ||
+        goalLower.includes('find') ||
+        el.input_type === 'search' ||
+        (el.id || '').toLowerCase().includes('search');
+      if (isSearch) args.press_enter = true;
+    }
+
+    return {
+      protocol_version: PROTOCOL_VERSION,
+      request_id: requestId,
+      status: 'ok',
+      action: {
+        type: actionType,
+        target: {
+          element_id: el.id,
+          bbox: el.bbox,
+          selector_hint: `[data-agent-id='${el.id}']`,
+          text_hint: (el.text || el.aria_label || el.id).slice(0, 50),
+        },
+        arguments: args,
+        confidence: 0.95,
+        requires_confirmation: el.id === 'download-report',
+      },
+      next_observation: false,
+      explanation: actionType === 'type'
+        ? `Local reasoner typed "${args.text}" into ${el.id}${args.press_enter ? ' and submitted search' : ''}.`
+        : `Local reasoner matched element "${(el.text || el.aria_label || el.id).slice(0, 30)}"`,
+      server_metrics: {
+        queue_ms: 0,
+        inference_ms: 2,
+        total_server_ms: 2,
+        model: 'local-deterministic-reasoner',
+      },
+    };
   }
 
   const firstButton = elements.find(
