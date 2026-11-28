@@ -237,6 +237,42 @@ export { classifyActionRisk };
 
 // ─── Local Deterministic Reasoner ───
 
+export function extractFillRequest(goal: string): { fieldHint: string; value: string } | null {
+  const trimmed = goal.trim();
+  if (!trimmed) return null;
+
+  // Pattern 1: fill/set <field> with/as/to/= <value>
+  const fillWithMatch = trimmed.match(/^(?:please\s+)?(?:fill(?:\s+in|\s+out)?|set|update)\s+(?:the\s+)?(.+?)\s+(?:with|as|to|=|:)\s+["']?(.+?)["']?$/i);
+  if (fillWithMatch && fillWithMatch[2].trim()) {
+    return {
+      fieldHint: fillWithMatch[1].trim().toLowerCase(),
+      value: fillWithMatch[2].trim(),
+    };
+  }
+
+  // Pattern 2: type/enter/write/put "<value>" in/into/on/to <field>
+  const typeIntoMatch = trimmed.match(/^(?:please\s+)?(?:type|enter|write|put|input)\s+["']?(.+?)["']?\s+(?:into|in|on|to)\s+(?:the\s+)?(.+)$/i);
+  if (typeIntoMatch && typeIntoMatch[1].trim()) {
+    return {
+      fieldHint: typeIntoMatch[2].trim().toLowerCase(),
+      value: typeIntoMatch[1].trim(),
+    };
+  }
+
+  // Pattern 3: quoted string anywhere
+  const quoted = trimmed.match(/["']([^"']+)["']/);
+  if (quoted && quoted[1].trim()) {
+    const remainder = trimmed.replace(quoted[0], '').toLowerCase();
+    return { fieldHint: remainder, value: quoted[1].trim() };
+  }
+
+  const fallback = extractTextFromGoal(trimmed);
+  if (fallback) {
+    return { fieldHint: trimmed.toLowerCase(), value: fallback };
+  }
+  return null;
+}
+
 export function localDeterministicReasoner(
   taskGoal: string,
   elements: DOMElement[],
@@ -369,13 +405,14 @@ export function localDeterministicReasoner(
   }
 
   // Scored keyword matching across visible interactive elements (text, aria_label, placeholder, name, id)
-  const compactGoal = goalLower.replace(/\s+/g, '');
-  const goalWords = goalLower
+  const isTypeGoal = /\b(?:type|enter|write|fill|put|set|input|search|find)\b/i.test(goalLower);
+  const fillReq = isTypeGoal ? extractFillRequest(taskGoal) : null;
+  const matchQuery = fillReq?.fieldHint || goalLower;
+  const compactGoal = matchQuery.replace(/\s+/g, '');
+  const goalWords = matchQuery
     .replace(/[^a-z0-9\s_-]/g, ' ')
     .split(/\s+/)
-    .filter(w => w.length > 2 && !['the', 'and', 'for', 'into', 'with', 'click', 'press', 'tap', 'open', 'type', 'enter', 'write', 'button', 'link', 'field', 'input'].includes(w));
-
-  const isTypeGoal = /\b(?:type|enter|write|fill|input|search|find)\b/i.test(goalLower);
+    .filter(w => w.length > 1 && !['the', 'and', 'for', 'into', 'with', 'click', 'press', 'tap', 'open', 'type', 'enter', 'write', 'fill', 'put', 'set', 'button', 'link', 'field', 'input', 'box', 'as', 'to', 'in', 'on', 'a', 'an'].includes(w));
 
   let bestEl: DOMElement | null = null;
   let bestScore = 0;
@@ -387,20 +424,22 @@ export function localDeterministicReasoner(
     const ariaLower = (el.aria_label || '').toLowerCase();
     const nameLower = (el.attributes?.name || '').toLowerCase();
     const placeholderLower = (el.attributes?.placeholder || '').toLowerCase();
-    const combined = `${idLower} ${textLower} ${ariaLower} ${nameLower} ${placeholderLower}`;
+    const inputTypeLower = (el.input_type || '').toLowerCase();
+    const combined = `${idLower} ${textLower} ${ariaLower} ${nameLower} ${placeholderLower} ${inputTypeLower}`;
     const compactCombined = combined.replace(/\s+/g, '');
 
     let score = 0;
-    if (textLower && goalLower.includes(textLower)) score += 100;
-    if (ariaLower && goalLower.includes(ariaLower)) score += 90;
-    if (placeholderLower && goalLower.includes(placeholderLower)) score += 85;
-    if (nameLower && goalLower.includes(nameLower)) score += 80;
-    if (idLower && goalLower.includes(idLower)) score += 75;
+    if (textLower && matchQuery.includes(textLower)) score += 100;
+    if (ariaLower && matchQuery.includes(ariaLower)) score += 90;
+    if (placeholderLower && matchQuery.includes(placeholderLower)) score += 85;
+    if (nameLower && matchQuery.includes(nameLower)) score += 80;
+    if (idLower && matchQuery.includes(idLower)) score += 75;
 
     for (const w of goalWords) {
       if (textLower.includes(w)) score += 35;
       if (ariaLower.includes(w)) score += 30;
       if (placeholderLower.includes(w) || nameLower.includes(w)) score += 28;
+      if (inputTypeLower === w) score += 40;
       if (idLower.includes(w)) score += 20;
       if (compactCombined.includes(w)) score += 18;
     }
@@ -409,8 +448,13 @@ export function localDeterministicReasoner(
     }
 
     const isTextbox = el.role === 'textbox' || el.tag === 'input' || el.tag === 'textarea';
-    if (score > 0 && isTypeGoal && isTextbox) score += 25;
-    if (score > 0 && !isTypeGoal && (el.role === 'button' || el.tag === 'button' || el.tag === 'a')) score += 15;
+    if (isTypeGoal && isTextbox) {
+      if (score > 0) score += 35;
+      else if (goalWords.length === 0) score += 5; // Fallback to first visible textbox if user just said e.g. fill "hello"
+    }
+    if (!isTypeGoal && (el.role === 'button' || el.tag === 'button' || el.tag === 'a') && score > 0) {
+      score += 15;
+    }
 
     if (score > bestScore) {
       bestScore = score;
@@ -424,8 +468,7 @@ export function localDeterministicReasoner(
     const actionType: ActionType = (isTextbox && isTypeGoal) ? 'type' : 'click';
     const args: Record<string, unknown> = {};
     if (actionType === 'type') {
-      const query = extractTextFromGoal(taskGoal);
-      args.text = query || 'Artificial Intelligence';
+      args.text = fillReq?.value || extractTextFromGoal(taskGoal) || 'Artificial Intelligence';
       const isSearch =
         goalLower.includes('search') ||
         goalLower.includes('find') ||
@@ -529,6 +572,10 @@ const KNOWN_SITES: Record<string, string> = {
   wikipedia: 'https://www.wikipedia.org',
   wiki: 'https://www.wikipedia.org',
   github: 'https://github.com',
+  instagram: 'https://www.instagram.com',
+  facebook: 'https://www.facebook.com',
+  twitter: 'https://x.com',
+  x: 'https://x.com',
   reddit: 'https://www.reddit.com',
   linkedin: 'https://www.linkedin.com',
   amazon: 'https://www.amazon.com',
@@ -538,6 +585,12 @@ const KNOWN_SITES: Record<string, string> = {
   duckduckgo: 'https://duckduckgo.com',
   bing: 'https://www.bing.com',
   stackoverflow: 'https://stackoverflow.com',
+  netflix: 'https://www.netflix.com',
+  spotify: 'https://open.spotify.com',
+  whatsapp: 'https://web.whatsapp.com',
+  discord: 'https://discord.com',
+  notion: 'https://www.notion.so',
+  medium: 'https://medium.com',
 };
 
 export function isInternalBrowserUrl(url: string): boolean {
@@ -606,10 +659,13 @@ export function resolveNavigationTarget(goal: string, onInternalPage: boolean): 
     if (mapped) {
       return { url: mapped, navOnly: !hasFollowUpAction };
     }
-    // Single-token fallback like "open spotify" -> https://www.spotify.com
-    const safe = isSafeHttpUrl(`https://www.${siteKey}.com`);
-    if (safe) {
-      return { url: safe, navOnly: !hasFollowUpAction };
+    // On an internal tab (chrome://newtab/), treat "open <word>" as https://www.<word>.com
+    // (On an existing webpage, unknown single words like "open settings" should check DOM elements first!)
+    if (onInternalPage) {
+      const safe = isSafeHttpUrl(`https://www.${siteKey}.com`);
+      if (safe) {
+        return { url: safe, navOnly: !hasFollowUpAction };
+      }
     }
   }
 
@@ -833,26 +889,39 @@ async function requestApproval(
 
 // ─── Server Transport / Local Reasoner Dispatch ───
 
-async function dispatchReasoning(
+export async function dispatchReasoning(
   request: AgentRequest,
-  task: TaskSpec
+  task: TaskSpec,
+  overrideConfig?: ExtensionConfig
 ): Promise<AgentResponse> {
-  if (config.mock_mode) {
+  const cfg = overrideConfig || config;
+  if (cfg.mock_mode) {
     await new Promise(resolve => setTimeout(resolve, 30));
     return localDeterministicReasoner(task.goal, request.dom_context.elements, request.request_id);
   }
 
-  const response = await fetch(config.server_endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-  });
+  try {
+    const isLocalEndpoint = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::|\/|$)/i.test(cfg.server_endpoint || '');
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), isLocalEndpoint ? 800 : 5000) : null;
+    const response = await fetch(cfg.server_endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (timer) clearTimeout(timer);
 
-  if (!response.ok) {
-    throw new Error(`Server returned ${response.status}: ${response.statusText}`);
+    if (!response.ok) {
+      throw new Error(`Server returned ${response.status}: ${response.statusText}`);
+    }
+
+    return await response.json();
+  } catch (err) {
+    // Graceful offline fallback: if local/remote server is unreachable, use local on-device reasoner
+    log('Remote endpoint unreachable — falling back to local deterministic reasoner', err);
+    return localDeterministicReasoner(task.goal, request.dom_context.elements, request.request_id);
   }
-
-  return await response.json();
 }
 
 // ─── Main Agent Loop ───
