@@ -108,6 +108,7 @@ function getOrAssignAgentId(el: Element): string {
 const INTERACTIVE_SELECTORS = [
   'a[href]', 'button', 'input', 'select', 'textarea',
   '[role="button"]', '[role="link"]', '[role="menuitem"]',
+  '[role="menuitemradio"]', '[role="menuitemcheckbox"]',
   '[role="tab"]', '[role="checkbox"]', '[role="radio"]',
   '[role="switch"]', '[role="combobox"]', '[role="listbox"]',
   '[role="option"]', '[role="slider"]', '[role="spinbutton"]',
@@ -121,7 +122,8 @@ function isElementVisible(el: Element): boolean {
   if (el.getAttribute('hidden') !== null || el.closest('[hidden]') !== null) return false;
   const style = window.getComputedStyle(el);
   if (style.display === 'none' || style.visibility === 'hidden') return false;
-  if (parseFloat(style.opacity) < 0.1) return false;
+  const isPlayerControl = el.closest('.html5-video-player, .ytp-popup') !== null;
+  if (!isPlayerControl && parseFloat(style.opacity) < 0.1) return false;
   const rect = el.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return false;
   if (rect.bottom < 0 || rect.right < 0 || rect.top > window.innerHeight || rect.left > window.innerWidth) return false;
@@ -214,6 +216,11 @@ function extractDOM(maxElements: number = 200): {
     if (el instanceof HTMLAnchorElement && el.pathname) {
       hrefHint = el.pathname.slice(0, 60);
     }
+    const isPlayerControl = el.closest('.html5-video-player, .ytp-popup') !== null;
+    let playerRole: string | null = null;
+    if (el.classList.contains('ytp-settings-button')) playerRole = 'settings';
+    else if (el.classList.contains('ytp-subtitles-button')) playerRole = 'subtitles';
+    else if (el.classList.contains('ytp-play-button')) playerRole = 'play';
 
     results.push({
       id,
@@ -233,6 +240,10 @@ function extractDOM(maxElements: number = 200): {
         title: title || null,
         placeholder: placeholder || null,
         href_hint: hrefHint,
+        aria_pressed: el.getAttribute('aria-pressed'),
+        aria_checked: el.getAttribute('aria-checked'),
+        player_control: isPlayerControl ? 'true' : null,
+        player_role: playerRole,
       },
     });
   }
@@ -291,7 +302,15 @@ function findElementById(elementId: string): HTMLElement | null {
 }
 
 function executeClick(target: HTMLElement): void {
-  try { target.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'center' }); } catch { target.scrollIntoView(true); }
+  const player = target.closest('.html5-video-player');
+  if (player) {
+    player.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, view: window }));
+  }
+  const rect = target.getBoundingClientRect();
+  const inViewport = rect.top >= 0 && rect.bottom <= window.innerHeight && rect.left >= 0 && rect.right <= window.innerWidth;
+  if (!inViewport) {
+    try { target.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'center' }); } catch { target.scrollIntoView(true); }
+  }
   target.focus();
   target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
   target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));

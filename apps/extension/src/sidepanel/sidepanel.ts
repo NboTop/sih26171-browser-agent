@@ -168,7 +168,7 @@ runBtn.addEventListener('click', () => {
   const task: TaskSpec = {
     goal,
     allowed_actions: [...ALLOWED_ACTION_TYPES] as ActionType[],
-    max_steps: 3,
+    max_steps: 6,
   };
 
   runBtn.disabled = true;

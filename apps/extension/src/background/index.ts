@@ -397,6 +397,178 @@ export function localDeterministicReasoner(
     }
   }
 
+  // Video Player Controls: Settings, Audio track, Subtitles / Captions
+  const isPlayerMenuGoal =
+    /\b(?:settings|audio\s*track|subtitles?|captions?|cc|playback\s*speed|quality)\b/i.test(goalLower);
+
+  if (isPlayerMenuGoal) {
+    const wantsDisable = /\b(?:disable|turn\s*off|off|hide|remove|stop)\b/i.test(goalLower);
+    const wantsEnable = /\b(?:enable|turn\s*on|on|show)\b/i.test(goalLower);
+    const wantsAudio = /\baudio\b/i.test(goalLower);
+    const wantsSubtitles = /\b(?:subtitles?|captions?|cc)\b/i.test(goalLower);
+    const wantsJustSettings = /\b(?:open|show|click)\s+(?:video\s+|player\s+)?settings\b/i.test(goalLower) && !wantsAudio && !wantsSubtitles;
+
+    // Extract target language/option (e.g. "to Spanish", "in Hindi", "English", "Off")
+    const langMatch = effectiveGoal.match(/\b(?:to|in|into|as|select|choose|set)\s+([a-z][a-z\s-]{1,25})$/i);
+    const targetOption = wantsDisable
+      ? 'off'
+      : (langMatch ? langMatch[1].trim().toLowerCase() : null);
+
+    // 1. Direct Subtitles/CC player button toggle (fastest path for "disable subtitles" / "enable subtitles")
+    if (wantsSubtitles && !targetOption?.match(/^(?!off)[a-z]+/)) {
+      const ccBtn = elements.find(
+        el =>
+          el.visible &&
+          !el.disabled &&
+          (el.attributes?.player_role === 'subtitles' ||
+            (el.attributes?.player_control === 'true' && /subtitles|closed captions/i.test(el.aria_label || ''))) &&
+          !/unavailable/i.test(el.aria_label || '')
+      );
+      if (ccBtn) {
+        const isPressed = ccBtn.attributes?.aria_pressed === 'true';
+        if ((wantsDisable && isPressed) || (wantsEnable && !isPressed)) {
+          return {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: requestId,
+            status: 'ok',
+            action: {
+              type: 'click',
+              target: {
+                element_id: ccBtn.id,
+                bbox: ccBtn.bbox,
+                selector_hint: `[data-agent-id='${ccBtn.id}']`,
+                text_hint: (ccBtn.aria_label || 'Subtitles/CC').slice(0, 50),
+              },
+              arguments: {},
+              confidence: 0.96,
+              requires_confirmation: false,
+            },
+            next_observation: hasMoreSteps,
+            explanation: `Local reasoner toggled player subtitles button (${wantsDisable ? 'off' : 'on'}).`,
+            server_metrics: { queue_ms: 0, inference_ms: 2, total_server_ms: 2, model: 'local-deterministic-reasoner' },
+          };
+        }
+        if (wantsDisable && ccBtn.attributes?.aria_pressed === 'false') {
+          return {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: requestId,
+            status: 'ok',
+            action: {
+              type: 'observe',
+              target: { element_id: ccBtn.id, bbox: ccBtn.bbox, selector_hint: '', text_hint: 'Subtitles already off' },
+              arguments: {},
+              confidence: 1.0,
+              requires_confirmation: false,
+            },
+            next_observation: false,
+            explanation: 'Subtitles are already disabled.',
+            server_metrics: { queue_ms: 0, inference_ms: 1, total_server_ms: 1, model: 'local-deterministic-reasoner' },
+          };
+        }
+      }
+    }
+
+    // 2. Check open player menu items (e.g. menuitemradio options like "Spanish", "Hindi", "Off" or menuitem "Audio track" / "Subtitles/CC")
+    const menuItems = elements.filter(
+      el => el.visible && !el.disabled && (el.role === 'menuitemradio' || el.role === 'menuitemcheckbox' || el.role === 'menuitem')
+    );
+
+    if (menuItems.length > 0 && !wantsJustSettings) {
+      // 2a. Look for target option/language first (e.g. "Hindi", "Spanish", "Off")
+      if (targetOption) {
+        const optionEl = menuItems.find(el => {
+          const t = `${el.text} ${el.aria_label || ''}`.toLowerCase();
+          if (targetOption === 'off') return /\boff\b/.test(t);
+          return t.includes(targetOption);
+        });
+        if (optionEl) {
+          return {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: requestId,
+            status: 'ok',
+            action: {
+              type: 'click',
+              target: {
+                element_id: optionEl.id,
+                bbox: optionEl.bbox,
+                selector_hint: `[data-agent-id='${optionEl.id}']`,
+                text_hint: (optionEl.text || optionEl.aria_label || optionEl.id).slice(0, 50),
+              },
+              arguments: {},
+              confidence: 0.96,
+              requires_confirmation: false,
+            },
+            next_observation: hasMoreSteps,
+            explanation: `Local reasoner selected player option "${(optionEl.text || optionEl.aria_label || optionEl.id).slice(0, 40)}".`,
+            server_metrics: { queue_ms: 0, inference_ms: 2, total_server_ms: 2, model: 'local-deterministic-reasoner' },
+          };
+        }
+      }
+
+      // 2b. Click submenu row ("Audio track" or "Subtitles/CC") and observe submenu on next step
+      const submenuEl = menuItems.find(el => {
+        const t = `${el.text} ${el.aria_label || ''}`.toLowerCase();
+        if (wantsAudio && t.includes('audio')) return true;
+        if (wantsSubtitles && (t.includes('subtitle') || t.includes('caption') || t.includes('cc'))) return true;
+        return false;
+      });
+      if (submenuEl) {
+        return {
+          protocol_version: PROTOCOL_VERSION,
+          request_id: requestId,
+          status: 'ok',
+          action: {
+            type: 'click',
+            target: {
+              element_id: submenuEl.id,
+              bbox: submenuEl.bbox,
+              selector_hint: `[data-agent-id='${submenuEl.id}']`,
+              text_hint: (submenuEl.text || submenuEl.aria_label || submenuEl.id).slice(0, 50),
+            },
+            arguments: {},
+            confidence: 0.95,
+            requires_confirmation: false,
+          },
+          next_observation: Boolean(targetOption) || hasMoreSteps,
+          explanation: `Local reasoner opened player menu "${(submenuEl.text || submenuEl.aria_label || submenuEl.id).slice(0, 40)}".`,
+          server_metrics: { queue_ms: 0, inference_ms: 2, total_server_ms: 2, model: 'local-deterministic-reasoner' },
+        };
+      }
+    }
+
+    // 3. Open the Video Player Settings button (prefer player_control over top-right account Settings)
+    const playerSettingsBtn = elements.find(
+      el =>
+        el.visible &&
+        !el.disabled &&
+        (el.attributes?.player_role === 'settings' ||
+          (el.attributes?.player_control === 'true' && /settings/i.test(el.aria_label || el.text || '')))
+    );
+    if (playerSettingsBtn) {
+      const needsSubmenuFollowUp = wantsAudio || wantsSubtitles;
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        request_id: requestId,
+        status: 'ok',
+        action: {
+          type: 'click',
+          target: {
+            element_id: playerSettingsBtn.id,
+            bbox: playerSettingsBtn.bbox,
+            selector_hint: `[data-agent-id='${playerSettingsBtn.id}']`,
+            text_hint: (playerSettingsBtn.aria_label || 'Player Settings').slice(0, 50),
+          },
+          arguments: {},
+          confidence: 0.96,
+          requires_confirmation: false,
+        },
+        next_observation: needsSubmenuFollowUp || hasMoreSteps,
+        explanation: 'Local reasoner clicked the video player Settings button.',
+        server_metrics: { queue_ms: 0, inference_ms: 2, total_server_ms: 2, model: 'local-deterministic-reasoner' },
+      };
+    }
+  }
+
   // Play / watch / open first or latest video / search result
   const isPlayOrResultGoal = /\b(?:play|watch)\b/i.test(goalLower) || /\b(?:latest|first|top)\s+(?:video|result|product|item|link)\b/i.test(goalLower);
   if (isPlayOrResultGoal) {
@@ -1126,14 +1298,20 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
         throw new Error(`Privacy verification failed: ${failedReasons}`);
       }
 
+      const preserveIds = ['download-report'];
+      for (const el of sanitizeResult.payload.dom_context.elements) {
+        if (el.attributes?.player_control === 'true' || el.role === 'menuitem' || el.role === 'menuitemradio') {
+          preserveIds.push(el.id);
+        }
+      }
       const budgeted = rankAndBudgetElements(
         sanitizeResult.payload.dom_context.elements,
         sanitizeResult.payload.dom_context.page_title,
         {
-          maxElements: config.max_elements || 40,
+          maxElements: config.max_elements || 80,
           maxPayloadBytes: 32 * 1024,
           taskGoal: task.goal,
-          preserveTargetIds: ['download-report'],
+          preserveTargetIds: preserveIds,
         }
       );
 
@@ -1348,6 +1526,9 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
       if (continueLoop && action.type === 'type' && action.arguments?.press_enter === true) {
         // Give SPA search pages (e.g. YouTube, Amazon) time to render results before next step
         await new Promise(resolve => setTimeout(resolve, 1600));
+      } else if (continueLoop && action.type === 'click') {
+        // Give player menus or dynamic modals brief time to open before next step
+        await new Promise(resolve => setTimeout(resolve, 450));
       }
     }
 

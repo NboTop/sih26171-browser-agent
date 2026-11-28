@@ -267,4 +267,104 @@ describe('Built-in Agent Website Navigation & Reasoner', () => {
     expect(step2.action.target.element_id).toBe('video-title');
     expect(step2.next_observation).toBe(false);
   });
+
+  it('prefers YouTube player Settings over topbar Settings and changes audio/subtitles across menu steps', () => {
+    const watchElements: DOMElement[] = [
+      {
+        id: 'topbar-settings',
+        tag: 'button',
+        role: 'button',
+        text: '',
+        aria_label: 'Settings',
+        input_type: null,
+        value_state: 'empty',
+        disabled: false,
+        visible: true,
+        bbox: { x: 0.9, y: 0.02, w: 0.03, h: 0.03 },
+        attributes: { autocomplete: null, data_agent_id: 'topbar-settings', player_control: null },
+      },
+      {
+        id: 'ytp-gear',
+        tag: 'button',
+        role: 'button',
+        text: '',
+        aria_label: 'Settings',
+        input_type: null,
+        value_state: 'empty',
+        disabled: false,
+        visible: true,
+        bbox: { x: 0.85, y: 0.72, w: 0.03, h: 0.04 },
+        attributes: { autocomplete: null, data_agent_id: 'ytp-gear', player_control: 'true', player_role: 'settings' },
+      },
+      {
+        id: 'ytp-cc',
+        tag: 'button',
+        role: 'button',
+        text: '',
+        aria_label: 'Subtitles/closed captions (c)',
+        input_type: null,
+        value_state: 'empty',
+        disabled: false,
+        visible: true,
+        bbox: { x: 0.81, y: 0.72, w: 0.03, h: 0.04 },
+        attributes: { autocomplete: null, data_agent_id: 'ytp-cc', player_control: 'true', player_role: 'subtitles', aria_pressed: 'true' },
+      },
+    ];
+
+    // 1. "open settings" clicks player gear, not topbar Settings
+    const openSettings = localDeterministicReasoner('open settings', watchElements, 'req-s1', 0);
+    expect(openSettings.action.type).toBe('click');
+    expect(openSettings.action.target.element_id).toBe('ytp-gear');
+    expect(openSettings.next_observation).toBe(false);
+
+    // 2. "disable subtitles" toggles CC button directly when aria_pressed="true"
+    const disableCC = localDeterministicReasoner('disable subtitles', watchElements, 'req-cc', 0);
+    expect(disableCC.action.type).toBe('click');
+    expect(disableCC.action.target.element_id).toBe('ytp-cc');
+    expect(disableCC.next_observation).toBe(false);
+
+    // 3. Multi-step audio track / subtitle language flow
+    const step1 = localDeterministicReasoner('change audio track to Hindi', watchElements, 'req-a1', 0);
+    expect(step1.action.target.element_id).toBe('ytp-gear');
+    expect(step1.next_observation).toBe(true);
+
+    const openMenuElements: DOMElement[] = [
+      ...watchElements,
+      {
+        id: 'menu-audio',
+        tag: 'div',
+        role: 'menuitem',
+        text: 'Audio track English',
+        aria_label: 'Audio track',
+        input_type: null,
+        value_state: 'empty',
+        disabled: false,
+        visible: true,
+        bbox: { x: 0.7, y: 0.55, w: 0.15, h: 0.04 },
+        attributes: { autocomplete: null, data_agent_id: 'menu-audio', player_control: 'true' },
+      },
+    ];
+    const step2 = localDeterministicReasoner('change audio track to Hindi', openMenuElements, 'req-a2', 1);
+    expect(step2.action.target.element_id).toBe('menu-audio');
+    expect(step2.next_observation).toBe(true);
+
+    const audioSubmenuElements: DOMElement[] = [
+      {
+        id: 'lang-hindi',
+        tag: 'div',
+        role: 'menuitemradio',
+        text: 'Hindi',
+        aria_label: 'Hindi',
+        input_type: null,
+        value_state: 'empty',
+        disabled: false,
+        visible: true,
+        bbox: { x: 0.7, y: 0.58, w: 0.15, h: 0.04 },
+        attributes: { autocomplete: null, data_agent_id: 'lang-hindi', player_control: 'true' },
+      },
+    ];
+    const step3 = localDeterministicReasoner('change audio track to Hindi', audioSubmenuElements, 'req-a3', 2);
+    expect(step3.action.target.element_id).toBe('lang-hindi');
+    expect(step3.next_observation).toBe(false);
+  });
 });
