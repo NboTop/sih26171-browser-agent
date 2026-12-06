@@ -9,7 +9,7 @@ import type {
   PrivacyVerification,
   PrivacyCheck,
 } from '@sih26171/protocol';
-import { detectPIIInElement, detectAllPII, type PIIMatch } from './pii-detector.js';
+import { detectPIIInText, detectAllPII, MAX_SCAN_CHARS, type PIIMatch } from './pii-detector.js';
 
 // ─── Redaction helpers ───
 
@@ -53,26 +53,38 @@ function maskValue(value: string, category: PIICategory): string {
 function redactText(text: string, matches: PIIMatch[]): string {
   if (matches.length === 0) return text;
 
-  // Sort matches descending by start position; filter valid spans
-  const valid = [...matches]
+  const valid = matches
     .filter(m => (m.field === 'text' || m.field === 'aria_label') && m.start >= 0 && m.end > m.start && m.value.length > 0)
-    .sort((a, b) => b.start - a.start || (b.end - b.start) - (a.end - a.start));
+    .sort((a, b) => a.start - b.start || b.end - a.end);
 
-  const nonOverlapping: PIIMatch[] = [];
-  let minStart = Infinity;
+  // Merge overlapping matches so that the union of all sensitive spans is
+  // masked. The most confident (then longest) match names the placeholder.
+  const spans: { start: number; end: number; best: PIIMatch }[] = [];
   for (const m of valid) {
-    if (m.end <= minStart) {
-      nonOverlapping.push(m);
-      minStart = m.start;
+    const last = spans[spans.length - 1];
+    if (last && m.start < last.end) {
+      last.end = Math.max(last.end, m.end);
+      const better =
+        m.confidence > last.best.confidence ||
+        (m.confidence === last.best.confidence && m.value.length > last.best.value.length);
+      if (better) last.best = m;
+    } else {
+      spans.push({ start: m.start, end: m.end, best: m });
     }
   }
 
   let result = text;
-  for (const match of nonOverlapping) {
-    const placeholder = maskValue(match.value, match.category);
-    result = result.slice(0, match.start) + placeholder + result.slice(match.end);
+  for (const span of spans.reverse()) {
+    result = result.slice(0, span.start) + maskValue(span.best.value, span.best.category) + result.slice(span.end);
   }
   return result;
+}
+
+/** Masks every detected value in a free-standing string (title, goal, attribute). */
+export function redactString(value: string): { value: string; matches: PIIMatch[] } {
+  if (value.length > MAX_SCAN_CHARS) value = value.slice(0, MAX_SCAN_CHARS);
+  const matches = detectPIIInText(value, 'text');
+  return { value: redactText(value, matches), matches };
 }
 
 // ─── Core Redaction ───
@@ -93,6 +105,9 @@ export interface RedactionResult {
  *
  * This function MUST be called before constructing the AgentRequest.
  */
+const MAX_TEXT_CHARS = 120;
+const MAX_ARIA_CHARS = 200;
+
 export function redactElements(elements: DOMElement[]): RedactionResult {
   const detectStart = performance.now();
   const piiMap = detectAllPII(elements);
@@ -136,6 +151,24 @@ export function redactElements(elements: DOMElement[]): RedactionResult {
       }
     }
 
+    // Redact every other attribute that carries page-authored strings
+    for (const [key, raw] of Object.entries(copy.attributes)) {
+      if (key === 'data_agent_id' || typeof raw !== 'string') continue;
+      const redacted = redactString(raw);
+      // Assign whenever the bounded copy differs (including pure truncation)
+      if (redacted.value === raw) continue;
+      copy.attributes[key] = redacted.value;
+      for (const m of redacted.matches) {
+        manifest.push({
+          element_id: el.id,
+          field: `attributes.${key}`,
+          category: m.category,
+          action: 'mask',
+          original_length: m.value.length,
+        });
+      }
+    }
+
     // For input elements inferred as sensitive by type/autocomplete, mark value_state
     // but NEVER include raw values
     const inferredMatches = matches.filter(
@@ -151,6 +184,21 @@ export function redactElements(elements: DOMElement[]): RedactionResult {
         });
       }
     }
+
+    // Text typed or selected by the user in non-<input> editors is never sent
+    if ((el.role === 'textbox' || el.role === 'searchbox') && el.tag !== 'input' && el.tag !== 'textarea') {
+      if (copy.text) {
+        manifest.push({ element_id: el.id, field: 'text', category: 'free_text_sensitive', action: 'omit' });
+      }
+      // Editors can mirror typed content into descriptive fields, so use a fixed label
+      copy.text = '';
+      copy.aria_label = 'Editable text field';
+      for (const k of ['title', 'placeholder', 'value', 'name']) delete copy.attributes[k];
+    }
+
+    // Truncate only AFTER redaction so a cut can never leave half of a value behind
+    copy.text = copy.text.slice(0, MAX_TEXT_CHARS);
+    if (copy.aria_label) copy.aria_label = copy.aria_label.slice(0, MAX_ARIA_CHARS);
 
     sanitized.push(copy);
   }

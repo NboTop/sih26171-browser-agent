@@ -1,6 +1,8 @@
 // ─── packages/privacy/src/index.ts ───
 export { detectPIIInText, detectPIIInElement, detectAllPII, type PIIMatch } from './pii-detector.js';
-export { redactElements, verifyPrivacy, type RedactionResult as DOMRedactionResult, type RedactionResult } from './redactor.js';
+export { scanResidualPII } from './residual-scan.js';
+export { aliasElementIds, type AliasedRequest } from './id-alias.js';
+export { redactElements, verifyPrivacy, redactString, type RedactionResult as DOMRedactionResult, type RedactionResult } from './redactor.js';
 export {
   sanitizeBeforeSend,
   type SanitizeBeforeSendInput,

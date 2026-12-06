@@ -25,7 +25,7 @@ import {
   isConfidenceSufficient,
   extractTextFromGoal,
 } from '@sih26171/protocol';
-import { sanitizeBeforeSend } from '@sih26171/privacy';
+import { sanitizeBeforeSend, scanResidualPII, aliasElementIds } from '@sih26171/privacy';
 import { computeSHA256, stripDataUrlPrefix, rankAndBudgetElements } from '@sih26171/perception';
 import {
   classifyActionRisk,
@@ -1184,6 +1184,11 @@ async function requestApproval(
 
 // ─── Server Transport / Local Reasoner Dispatch ───
 
+export function containsRedactionPlaceholder(args: unknown): boolean {
+  const text = typeof args === 'string' ? args : JSON.stringify(args ?? '');
+  return /[\[<{]\s*(?:EMAIL|PHONE|NAME|ADDRESS|DOB|GOV_ID|FINANCIAL|HEALTH|PASSWORD|AUTH_SECRET|FACE|VEHICLE_ID|LOCATION|REDACTED)\s*[\]>}]/i.test(text);
+}
+
 export async function dispatchReasoning(
   request: AgentRequest,
   task: TaskSpec,
@@ -1197,13 +1202,24 @@ export async function dispatchReasoning(
   }
 
   try {
+    // Network boundary: refuse anything the firewall did not pass, and re-scan
+    // the final (budgeted) request. A refusal falls back to the on-device reasoner.
+    if (request.privacy?.verification?.passed !== true) {
+      throw new Error('Privacy firewall did not verify this request; not sending');
+    }
+    // Page-authored element ids never leave the device; the mapping stays local
+    const { request: outgoing, restore } = aliasElementIds(request);
+    const residual = scanResidualPII(outgoing);
+    if (residual.length > 0) {
+      throw new Error(`Privacy re-scan blocked the request (${residual.slice(0, 3).join(', ')})`);
+    }
     const isLocalEndpoint = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::|\/|$)/i.test(cfg.server_endpoint || '');
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), isLocalEndpoint ? 800 : 5000) : null;
     const response = await fetch(cfg.server_endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(request),
+      body: JSON.stringify(outgoing),
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (timer) clearTimeout(timer);
@@ -1212,7 +1228,7 @@ export async function dispatchReasoning(
       throw new Error(`Server returned ${response.status}: ${response.statusText}`);
     }
 
-    return await response.json();
+    return restore(await response.json());
   } catch (err) {
     // Graceful offline fallback: if local/remote server is unreachable, use local on-device reasoner
     log('Remote endpoint unreachable — falling back to local deterministic reasoner', err);
@@ -1424,6 +1440,23 @@ async function runAgentLoop(task: TaskSpec): Promise<void> {
       }
 
       const action = response.action;
+
+      // A remote reasoner only sees placeholders. Until they can be swapped
+      // back for real values on-device, never type one into a page.
+      if (!config.mock_mode && containsRedactionPlaceholder(action.arguments)) {
+        addAuditEntry({
+          id: crypto.randomUUID(),
+          timestamp_ms: Date.now(),
+          request_id: requestId,
+          action_type: action.type,
+          target_element_id: action.target.element_id,
+          confidence: action.confidence,
+          result: 'rejected',
+          risk_level: 'HIGH',
+          error_message: 'Action text contains a redaction placeholder',
+        });
+        throw new Error('This step needs a masked value, which the remote reasoner cannot fill yet.');
+      }
 
       if (!isConfidenceSufficient(action, config)) {
         log(`Low confidence: ${action.confidence} < ${config.confidence_threshold}`);

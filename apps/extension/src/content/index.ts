@@ -88,14 +88,18 @@ function resetElementCounter(): void {
   elementCounter = 0;
 }
 
+// Page-authored ids are reused only when they cannot carry a value: no dots,
+// '@' or long digit runs. Anything else gets an opaque e_NNN id.
+const SAFE_AGENT_ID = /^(?!.*\d{5})[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+
 function getOrAssignAgentId(el: Element): string {
   const existing = el.getAttribute('data-agent-id');
-  if (existing) return existing;
+  if (existing && SAFE_AGENT_ID.test(existing)) return existing;
   if (el.id === 'download-report') {
     el.setAttribute('data-agent-id', 'download-report');
     return 'download-report';
   }
-  if (el.id) {
+  if (el.id && SAFE_AGENT_ID.test(el.id)) {
     el.setAttribute('data-agent-id', el.id);
     return el.id;
   }
@@ -175,7 +179,8 @@ function getRole(el: Element): string | null {
   return map[tag] || null;
 }
 
-function getVisibleText(el: Element, maxLen: number = 120): string {
+// Extract generously: the privacy firewall redacts first and truncates afterwards.
+function getVisibleText(el: Element, maxLen: number = 400): string {
   if (el instanceof HTMLInputElement) {
     if (el.type === 'button' || el.type === 'submit' || el.type === 'reset') {
       return (el.value || el.getAttribute('aria-label') || '').slice(0, maxLen);
@@ -187,6 +192,10 @@ function getVisibleText(el: Element, maxLen: number = 120): string {
     const sel = el.options[el.selectedIndex];
     return sel ? sel.text.slice(0, maxLen) : '';
   }
+  // Text the user typed into rich editors is never read
+  const role = el.getAttribute('role');
+  const ce = el.getAttribute('contenteditable');
+  if (role === 'textbox' || role === 'searchbox' || (ce !== null && ce !== 'false')) return '';
   return ((el as HTMLElement).innerText || el.textContent || '')
     .replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
@@ -211,7 +220,7 @@ function extractDOM(maxElements: number = 200): {
     const name = el.getAttribute('name');
     const placeholder = (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ? el.placeholder : null;
     const isSearchQueryInput = name === 'q' || name === 'search' || name === 'search_query' || el.getAttribute('type') === 'search' || (title && title.toLowerCase().includes('search'));
-    const ariaLabel = rawAria || title || (placeholder ? placeholder.slice(0, 120) : null) || (isSearchQueryInput ? 'Search' : null);
+    const ariaLabel = rawAria || title || (placeholder ? placeholder.slice(0, 400) : null) || (isSearchQueryInput ? 'Search' : null);
     let hrefHint: string | null = null;
     if (el instanceof HTMLAnchorElement && el.pathname) {
       hrefHint = el.pathname.slice(0, 60);

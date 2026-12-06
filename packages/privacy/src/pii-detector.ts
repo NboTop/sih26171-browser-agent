@@ -4,6 +4,7 @@
 // NER model (ONNX/WASM) for higher recall. The regex approach scores
 // well on precision and is fast (<5ms for typical pages).
 
+import { validateVerhoeff } from './ocr-pii-classifier.js';
 import type { PIICategory, DOMElement, RedactionEntry } from '@sih26171/protocol';
 
 export interface PIIMatch {
@@ -21,19 +22,55 @@ interface PatternDef {
   category: PIICategory;
   pattern: RegExp;
   confidence: number;
+  validate?: (match: string) => boolean;
+}
+
+export const MAX_SCAN_CHARS = 2000;
+
+function isValidAadhaar(match: string): boolean {
+  const d = match.replace(/\D/g, '');
+  return d.length === 12 && !/^[01]/.test(d) && !/^(\d)\1{11}$/.test(d) && validateVerhoeff(d);
+}
+
+function isValidIPv4(match: string): boolean {
+  return match.split('.').every(o => Number(o) >= 0 && Number(o) <= 255);
+}
+
+function isValidIban(match: string): boolean {
+  const iban = match.replace(/\s/g, '').toUpperCase();
+  if (iban.length < 15 || iban.length > 34) return false;
+  const rearranged = iban.slice(4) + iban.slice(0, 4);
+  let rem = 0;
+  for (const ch of rearranged) {
+    const digits = /[A-Z]/.test(ch) ? String(ch.charCodeAt(0) - 55) : ch;
+    for (const dch of digits) rem = (rem * 10 + Number(dch)) % 97;
+  }
+  return rem === 1;
+}
+
+export function luhnCheck(value: string): boolean {
+  const digits = value.replace(/\D/g, '');
+  if (digits.length < 13 || digits.length > 19) return false;
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    let n = Number(digits[digits.length - 1 - i]);
+    if (i % 2 === 1) { n *= 2; if (n > 9) n -= 9; }
+    sum += n;
+  }
+  return sum % 10 === 0;
 }
 
 const PII_PATTERNS: PatternDef[] = [
   // Email
   {
     category: 'email',
-    pattern: /\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Z|a-z]{2,}\b/g,
+    pattern: /[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,255}\.[A-Za-z]{2,63}\b/g,
     confidence: 0.95,
   },
   // Indian phone numbers: +91 98765 43210, +91 90000 12345, 9876543210, 90000-12345
   {
     category: 'phone',
-    pattern: /(?:(?:\+91[\s\-]?)|\b)[6-9]\d{4}[\s\-]?\d{5}\b/g,
+    pattern: /(?:(?:\+91[\s\-]?)|\b)[6-9]\d{4}[\s\-\/.]?\d{5}\b/g,
     confidence: 0.90,
   },
   // International phone formats: (555) 123-4567, +1-555-123-4567
@@ -47,6 +84,7 @@ const PII_PATTERNS: PatternDef[] = [
     category: 'government_id',
     pattern: /\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}\b/g,
     confidence: 0.80,
+    validate: isValidAadhaar,
   },
   // Indian PAN
   {
@@ -60,17 +98,85 @@ const PII_PATTERNS: PatternDef[] = [
     pattern: /\b\d{3}[\-\s]?\d{2}[\-\s]?\d{4}\b/g,
     confidence: 0.75,
   },
-  // Credit card numbers (basic Luhn-like patterns)
+  // 13–19 digit cards in any grouping (e.g. Amex 4-6-5), confirmed by Luhn
   {
     category: 'financial',
-    pattern: /\b(?:\d{4}[\s\-]?){3}\d{4}\b/g,
+    pattern: /(?<!\d)\d(?:[ \-\/.]?\d){12,18}(?!\d)/g,
+    confidence: 0.96,
+    validate: luhnCheck,
+  },
+  // API keys and access tokens with well-known prefixes
+  {
+    category: 'authentication_secret',
+    pattern: /\b(?:sk|pk|rk)[-_](?:[A-Za-z0-9]{1,32}[-_]){0,6}[A-Za-z0-9]{16,}/g,
+    confidence: 0.95,
+  },
+  {
+    category: 'authentication_secret',
+    pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9\-]{10,}|npm_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{30,})/g,
+    confidence: 0.97,
+  },
+  // Credentials stated in words. An explicit '=' or ':' after a strong label is enough;
+  // with only a space or "is" the value must contain a digit or symbol.
+  {
+    category: 'authentication_secret',
+    pattern: /\b(?:password|passwd|pwd|passcode|secret|api[_\- ]?key|apikey|(?:access|auth|bearer|session|refresh)[_\- ]?token)\b[ \t]*[=:][ \t]*['"]?[^\s'",;\[]{6,80}/gi,
+    confidence: 0.9,
+  },
+  {
+    category: 'authentication_secret',
+    pattern: /\b(?:password|passwd|pwd|passcode|secret|api[_\- ]?key)\b(?:[ \t]+is[ \t]+|[ \t]+)['"]?(?=[^\s'",;]{0,60}[\d!@#$%^&*])[^\s'",;]{6,80}/gi,
+    confidence: 0.9,
+  },
+  {
+    category: 'authentication_secret',
+    pattern: /\btoken\b[ \t]*[=:][ \t]*['"]?(?=[^\s'",;]{0,60}[\d!@#$%^&*])[^\s'",;\[]{6,80}/gi,
     confidence: 0.85,
+  },
+  {
+    category: 'authentication_secret',
+    pattern: /\bAuthorization[ \t]*:[ \t]*(?:(?:Bearer|Token|Basic|ApiKey|Digest)[ \t]*:?[ \t]*)?[^\s'",;\[]{8,200}/gi,
+    confidence: 0.95,
+  },
+  { category: 'authentication_secret', pattern: /\bBearer[ \t]*:?[ \t]+[A-Za-z0-9._~+\/=\-]{16,256}/g, confidence: 0.95 },
+  // Credentials embedded in URLs: scheme://user:pass@host
+  {
+    category: 'authentication_secret',
+    pattern: /\b[a-z][a-z0-9+.\-]{1,15}:\/\/[^\s\/:@]{1,64}(?::[^\s\/@]{1,64})?@[^\s\/]{1,255}/gi,
+    confidence: 0.95,
+  },
+  // Email with a domain literal: user@[192.0.2.1]
+  { category: 'email', pattern: /[A-Za-z0-9._%+\-]{1,64}@\[[0-9A-Fa-f:.]{3,45}\]/g, confidence: 0.9 },
+  // Values introduced by a name or address label
+  {
+    category: 'name',
+    pattern: /\b(?:customer(?: name)?|full name|first name|last name|recipient|contact person|account holder)[ \t]*:[ \t]*[A-Za-z][A-Za-z.'\-]{1,30}(?:[ \t]+[A-Za-z][A-Za-z.'\-]{1,30}){0,2}/gi,
+    confidence: 0.8,
+  },
+  {
+    category: 'address',
+    pattern: /\b(?:(?:deliver(?:y)?|ship(?:ping)?|bill(?:ing)?)[ \t]+to[ \t]*:?[ \t]*|(?:home|billing|shipping|delivery|mailing|permanent|current|residential)[ \t]+address[ \t]*:[ \t]*)[^\n;|]{6,90}/gi,
+    confidence: 0.8,
+  },
+  // IBAN and UPI ids
+  { category: 'financial', pattern: /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g, confidence: 0.85, validate: isValidIban },
+  {
+    category: 'financial',
+    pattern: /\b[\w.\-]{2,64}@(?:ok[a-z]{2,10}|ybl|ibl|axl|apl|paytm|upi|sbi|hdfcbank|icici|axisbank)\b/gi,
+    confidence: 0.9,
+  },
+  // JSON Web Tokens
+  {
+    category: 'authentication_secret',
+    pattern: /\beyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}/g,
+    confidence: 0.97,
   },
   // Date of birth patterns
   {
     category: 'date_of_birth',
-    pattern: /\b(?:\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})\b/g,
-    confidence: 0.60,
+    // Only when introduced as a birth date: a bare date is usually not personal
+    pattern: /\b(?:dob|d\.o\.b\.?|date of birth|birth[ _\-]?date|birthday|born(?: on)?)\b[ \t]*[:\-]?[ \t]*(?:\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{4}-\d{2}-\d{2})\b/gi,
+    confidence: 0.80,
   },
   // Indian PIN codes
   {
@@ -88,6 +194,7 @@ const PII_PATTERNS: PatternDef[] = [
   {
     category: 'location',
     pattern: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
+    validate: isValidIPv4,
     confidence: 0.70,
   },
   // Geospatial Coordinates (ISRO Bhuvan / Bhoonidhi / Defense / GPS)
@@ -213,6 +320,8 @@ export function detectPIIInText(
   field: string
 ): PIIMatch[] {
   if (!text || text.length === 0) return [];
+  // Bound the work done per string; callers truncate to the same prefix
+  if (text.length > MAX_SCAN_CHARS) text = text.slice(0, MAX_SCAN_CHARS);
   const matches: PIIMatch[] = [];
 
   for (const def of PII_PATTERNS) {
@@ -220,6 +329,11 @@ export function detectPIIInText(
     def.pattern.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = def.pattern.exec(text)) !== null) {
+      if (def.validate && !def.validate(m[0])) {
+        // Retry just after this start so a valid value inside the span is still found
+        def.pattern.lastIndex = m.index + 1;
+        continue;
+      }
       matches.push({
         category: def.category,
         value: m[0],

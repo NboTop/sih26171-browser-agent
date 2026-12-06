@@ -34,7 +34,7 @@ npm run build
 PrivacySight's native agent keeps sensitive values local and never sends raw passwords, hidden elements, or raw screenshot pixels when operating in local mode:
 
 - **Local DOM-first perception**: Extracts visible interactive elements, drops `aria-hidden` and invisible elements, and never serializes typed password values.
-- **Fail-closed privacy firewall**: Scans and redacts emails, phone numbers, Aadhaar IDs (Verhoeff-validated), PANs, Luhn-validated payment cards, and secrets before any reasoning payload is constructed; aborts on verification failure.
+- **Privacy firewall**: Pattern-based redaction of emails, phone numbers, Aadhaar-shaped IDs, PANs, payment cards and common API key formats across page text, element attributes, the page title and the task goal. A separate final scan blocks the request if it still finds a likely value. Detection is heuristic: names, addresses in free text and unknown secret formats can be missed.
 - **Local deterministic reasoner**: Runs offline out of the box (`Local Mode`) with optional sanitized dispatch to a configured endpoint.
 - **Risk-gated approval flow**: High-risk actions (file downloads, form submissions, destructive actions) pause execution behind an explicit **Approve and execute / Cancel** card with target revalidation.
 - **Sanitized audit log**: Records action metadata without storing secret values.

@@ -91,8 +91,13 @@ describe('PII Detection: Government IDs', () => {
   });
 
   it('detects Aadhaar-like number', () => {
-    const matches = detectPIIInText('Aadhaar: 1234 5678 9012', 'text');
+    const matches = detectPIIInText('Aadhaar: 2345 6789 0124', 'text');
     expect(matches.some(m => m.category === 'government_id')).toBe(true);
+  });
+
+  it('ignores a 12-digit number that fails the Verhoeff checksum', () => {
+    const matches = detectPIIInText('Aadhaar: 1234 5678 9012', 'text');
+    expect(matches.some(m => m.category === 'government_id')).toBe(false);
   });
 });
 
@@ -100,8 +105,13 @@ describe('PII Detection: Government IDs', () => {
 
 describe('PII Detection: Financial', () => {
   it('detects credit card number', () => {
-    const matches = detectPIIInText('Card: 4532 1234 5678 9012', 'text');
+    const matches = detectPIIInText('Card: 4111 1111 1111 1111', 'text');
     expect(matches.some(m => m.category === 'financial')).toBe(true);
+  });
+
+  it('ignores a 16-digit number that fails the Luhn check', () => {
+    const matches = detectPIIInText('Example format: 4532 1234 5678 9012', 'text');
+    expect(matches.some(m => m.category === 'financial')).toBe(false);
   });
 });
 
